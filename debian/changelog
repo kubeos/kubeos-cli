@@ -1,3 +1,16 @@
+kubeos-cli (1.0.0-19) trixie; urgency=medium
+
+  * node-setup takes the node address from /etc/kubeos/node-ip when the installer
+    wrote it. Inside the installer's chroot the kernel reports the LIVE session's
+    address, so the prepare built the PKI, the kubeconfigs and the kubelet for the live
+    IP - and the installed node never registered (measured 2026-11-29: kubelet "node IP:
+    192.168.122.213 not found in the host's network interfaces" while the installed
+    system was 192.168.122.10, so `kubectl get nodes` stayed empty and node-setup hung
+    at "node kubeos registered with the API"). The installer now records the address
+    the user chose for the installed system before it runs the prepare.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 18:25:00 +0530
+
 kubeos-cli (1.0.0-18) trixie; urgency=medium
 
   * node-setup.timer fires 1 s after boot instead of 15 s. The timer exists only so

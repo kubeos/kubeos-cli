@@ -45,6 +45,7 @@ CONF=/etc/kubeos/kubeos.conf
 STATE=/etc/kubeos/cluster-network.conf
 ERROR_FILE=/etc/kubeos/last-error
 PKI=/etc/kubernetes/pki
+NODE_IP_FILE=/etc/kubeos/node-ip
 ADMIN_CONF=/etc/kubernetes/admin.conf
 KUBELET_CONF=/etc/kubernetes/kubelet.conf
 PROXY_CONF=/etc/kubernetes/kube-proxy.conf
@@ -146,6 +147,19 @@ die() {
 # node_ip: the address this node talks to the rest of the world from. Same value the
 # kubelet will advertise and that etcd/flannel/CoreDNS bind to, so it is decided once.
 node_ip() {
+    # The installer records the address the user chose for the INSTALLED system in
+    # /etc/kubeos/node-ip. Inside the installer's chroot the kernel reports the LIVE
+    # session's address instead, so without that file the PKI, the kubeconfigs and the
+    # kubelet were all built for the live IP and the node never registered (measured
+    # 2026-11-29: kubelet "node IP: 192.168.122.213 not found in the host's network
+    # interfaces", while the installed system was 192.168.122.10).
+    if [ -s "$NODE_IP_FILE" ]; then
+        _ip="$(head -n 1 "$NODE_IP_FILE" | tr -d '[:space:]')"
+        case "$_ip" in
+            *[!0-9.]*|"") : ;;
+            *) echo "$_ip"; return 0 ;;
+        esac
+    fi
     ip -4 route get 1.1.1.1 2>/dev/null | awk '{for (i = 1; i <= NF; i++) if ($i == "src") { print $(i + 1); exit }}'
 }
 
