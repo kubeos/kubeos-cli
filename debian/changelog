@@ -1,3 +1,14 @@
+kubeos-cli (1.0.0-14) trixie; urgency=medium
+
+  * node-setup.service writes to the console as well as the journal, for now. The
+    unit is part of multi-user.target, so the login prompt does not appear until it
+    finishes; with journal-only output the first boot looked stuck on a silent
+    console for minutes (user, 2026-11-29). The boot is verbose at the moment (no
+    Plymouth splash), so the console is the right place to watch kubeadm init.
+    Restore StandardOutput=journal when the splash comes back.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 10:30:00 +0530
+
 kubeos-cli (1.0.0-13) trixie; urgency=medium
 
   * node-setup no longer writes a temporary "Web dashboard: https://<ip>:30443" banner into

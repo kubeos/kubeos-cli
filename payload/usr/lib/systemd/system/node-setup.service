@@ -28,13 +28,13 @@ ExecStart=/usr/bin/node-setup
 ExecStart=/usr/bin/node-ready
 Restart=on-failure
 RestartSec=60
-# Journal only, never the console. `journal+console` writes to /dev/kmsg and the
-# VT directly, which tears through the Plymouth splash as soon as this unit starts
-# and keeps scribbling over the login prompt for minutes afterwards (kubeadm init
-# plus the CNI rollout). Watch progress with:
-#     journalctl -u node-setup -b -f
-StandardOutput=journal
-StandardError=journal
+# 2026-11-29: journal AND console, for now. The boot is verbose (no Plymouth
+# splash), and this unit is part of multi-user.target, so the login prompt does not
+# appear until it finishes - with journal-only output the machine looked stuck on a
+# silent console for minutes (user: "installation completed and but after rebooted
+# and showing this and stuck"). Restore `journal` when the splash comes back.
+StandardOutput=journal+console
+StandardError=journal+console
 TimeoutStartSec=1800
 
 [Install]
