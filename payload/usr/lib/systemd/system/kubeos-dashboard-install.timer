@@ -4,14 +4,16 @@
 # cluster CA Secret, the node's own certificate), and it used to be part of
 # multi-user.target - so the login prompt waited for it, and it in turn waited for
 # node-setup. Both now run after the boot: node-setup from its own timer, this one
-# five minutes later, by which time the API is up. The script itself is idempotent
-# and warn-only.
+# two minutes later, by which time the API is up. The script itself is idempotent
+# and warn-only, and it waits for the API on its own, so the timer only has to be
+# late enough not to race the node setup - it is not a "wait five minutes" delay
+# (user, 2026-11-29: "why 1 minute.? is there any delay timer set. if set remove it").
 [Unit]
 Description=KubeOS dashboard install (first boot)
 
 [Timer]
-OnBootSec=5min
-AccuracySec=30s
+OnBootSec=2min
+AccuracySec=10s
 Unit=kubeos-dashboard-install.service
 
 [Install]

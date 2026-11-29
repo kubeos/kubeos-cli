@@ -1,3 +1,13 @@
+kubeos-cli (1.0.0-20) trixie; urgency=medium
+
+  * kubeos-dashboard-install.timer fires 2 minutes after boot instead of 5. The node
+    setup takes about a minute, and the installer waits for the API on its own, so the
+    timer only has to be late enough not to race it - the five minutes were a comfort
+    margin, not a requirement (user, 2026-11-29: "why 1 minute.? is there any delay
+    timer set. if set remove it").
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 18:32:00 +0530
+
 kubeos-cli (1.0.0-19) trixie; urgency=medium
 
   * node-setup takes the node address from /etc/kubeos/node-ip when the installer
