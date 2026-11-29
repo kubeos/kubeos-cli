@@ -9,13 +9,17 @@
 # login prompt appears, and the setup runs in the background where
 # `journalctl -u node-setup -f` can watch it.
 #
-# OnBootSec, not OnActiveSec: the timer is started by timers.target during boot, so
-# both are equivalent here; OnBootSec reads as what it is.
+# OnBootSec=1s, NOT a comfortable 15 s: the timer exists only so that node-setup is
+# not part of multi-user.target (which made the login prompt wait for kubeadm init).
+# It is not a delay - the unit's own After=network-online.target is what holds it
+# until the network is up, exactly as before, so the node starts coming up as early
+# as it did when it was in the boot transaction (user, 2026-11-29: "why after 15s
+# after reboot").
 [Unit]
 Description=KubeOS node setup (first boot)
 
 [Timer]
-OnBootSec=15s
+OnBootSec=1s
 AccuracySec=1s
 Unit=node-setup.service
 

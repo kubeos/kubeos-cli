@@ -1,3 +1,14 @@
+kubeos-cli (1.0.0-18) trixie; urgency=medium
+
+  * node-setup.timer fires 1 s after boot instead of 15 s. The timer exists only so
+    that node-setup is not part of multi-user.target (which made the login prompt wait
+    for kubeadm init); it was never meant to be a delay, and 15 s of it made the node
+    come up later than it did when the unit was in the boot transaction. The unit's own
+    After=network-online.target still holds it until the network is up, exactly as
+    before (user, 2026-11-29: "why after 15s after reboot").
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 17:10:00 +0530
+
 kubeos-cli (1.0.0-17) trixie; urgency=medium
 
   * node-setup.service writes to the journal only again. 1.0.0-14 sent it to the
