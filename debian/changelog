@@ -1,3 +1,14 @@
+kubeos-cli (1.0.0-21) trixie; urgency=medium
+
+  * node-ready starts kubeos-dashboard-install.service as soon as the API is up, with
+    --no-block, instead of leaving the dashboard to a timer. The end of node-ready is
+    exactly the moment the cluster can accept the dashboard, so it is installed about a
+    minute after boot rather than minutes later (user, 2026-11-29: "in previous debians
+    installer everything will be ready in 10s including dashboard"). The 2-minute timer
+    stays as the fallback for a node whose setup failed; the installer is idempotent.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 18:45:00 +0530
+
 kubeos-cli (1.0.0-20) trixie; urgency=medium
 
   * kubeos-dashboard-install.timer fires 2 minutes after boot instead of 5. The node

@@ -167,7 +167,21 @@ else
     log "WARNING: no local-path StorageClass; every PVC will stay Pending"
 fi
 
-# 10. Success marker: node-setup.service uses it as its "already done"
+# 10. The dashboard, NOW that the API is up. It used to be a 5-minute timer because
+#    nothing knew when the cluster was ready; the end of node-ready is exactly that
+#    moment, so start it here and the dashboard is installed about a minute after boot
+#    instead of minutes later (user, 2026-11-29: "in previous debians installer
+#    everything will be ready in 10s including dashboard"). The timer stays as the
+#    fallback for a node whose setup failed; the installer is idempotent.
+# --no-block: node-ready must not wait for the dashboard; the installer is a oneshot
+# that copies the release and writes its units, and the marker below is about the NODE.
+if systemctl start --no-block kubeos-dashboard-install.service 2>/dev/null; then
+    log "dashboard: install started (the timer is only a fallback now)"
+else
+    log "WARNING: could not start kubeos-dashboard-install.service; the timer will retry"
+fi
+
+# 11. Success marker: node-setup.service uses it as its "already done"
 #    condition (ConditionPathExists=!/var/lib/kubeos/initialized).
 mkdir -p /var/lib/kubeos
 date -u +'%Y-%m-%dT%H:%M:%SZ' > "$MARKER"
