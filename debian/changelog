@@ -1,3 +1,19 @@
+kubeos-cli (1.0.0-15) trixie; urgency=medium
+
+  * The first-boot setup no longer blocks the login prompt. node-setup.service and
+    kubeos-dashboard-install.service were part of multi-user.target, so the target -
+    and therefore the getty - waited for them; node-setup runs kubeadm init plus the
+    CNI rollout and retries on failure, so a first boot that failed sat on a silent
+    console with no way in for as long as it kept retrying (user, 2026-11-29:
+    "installation completed and but after rebooted and showing this and stuck").
+    Both are now started by timers (node-setup.timer OnBootSec=15s,
+    kubeos-dashboard-install.timer OnBootSec=5min), the multi-user .wants links are
+    gone, and the dashboard install no longer pulls node-setup in with Wants=.
+    The boot completes, the login prompt appears, and the setup runs in the
+    background where `journalctl -u node-setup -f` can watch it.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 12:05:00 +0530
+
 kubeos-cli (1.0.0-14) trixie; urgency=medium
 
   * node-setup.service writes to the console as well as the journal, for now. The

@@ -1,0 +1,23 @@
+# KubeOS: start the first-boot node setup AFTER the machine has finished booting.
+#
+# WHY A TIMER AND NOT WantedBy=multi-user.target: a unit that is part of
+# multi-user.target makes the target (and therefore the login prompt) wait for it.
+# node-setup runs kubeadm init and the CNI rollout, which take minutes, and it
+# retries on failure - so the console sat on a silent screen with no login prompt
+# for as long as it kept failing (user, 2026-11-29: "installation completed and but
+# after rebooted and showing this and stuck"). With a timer the boot completes, the
+# login prompt appears, and the setup runs in the background where
+# `journalctl -u node-setup -f` can watch it.
+#
+# OnBootSec, not OnActiveSec: the timer is started by timers.target during boot, so
+# both are equivalent here; OnBootSec reads as what it is.
+[Unit]
+Description=KubeOS node setup (first boot)
+
+[Timer]
+OnBootSec=15s
+AccuracySec=1s
+Unit=node-setup.service
+
+[Install]
+WantedBy=timers.target

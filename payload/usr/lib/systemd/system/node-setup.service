@@ -37,5 +37,5 @@ StandardOutput=journal+console
 StandardError=journal+console
 TimeoutStartSec=1800
 
-[Install]
-WantedBy=multi-user.target
+# No [Install]: node-setup.timer starts this unit after the boot, so the login
+# prompt does not wait for kubeadm init (2026-11-29).
