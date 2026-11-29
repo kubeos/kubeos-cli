@@ -1,3 +1,18 @@
+kubeos-cli (1.0.0-16) trixie; urgency=medium
+
+  * kubeos-alerts: the node now tells the administrator when something needs
+    attention (user spec, 2026-11-29). Three checks to start with - node NotReady
+    (or the API not answering at all), root or the pod-data volume above 90% full,
+    and the API server certificate inside 30 days of expiry - mailed through msmtp
+    to the address in /etc/kubeos/admin-email using the relay in
+    /etc/kubeos/smtp.conf. kubeos-alerts.timer runs it every 15 minutes (first run
+    5 minutes after boot). Adding a check is one function plus one entry in CHECKS;
+    the state file /var/lib/kubeos/alerts-state.json keeps a failing check from
+    mailing more than once a day. With no address or no relay it says so once and
+    exits 0 - a node without mail is still a working node.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 13:25:00 +0530
+
 kubeos-cli (1.0.0-15) trixie; urgency=medium
 
   * The first-boot setup no longer blocks the login prompt. node-setup.service and

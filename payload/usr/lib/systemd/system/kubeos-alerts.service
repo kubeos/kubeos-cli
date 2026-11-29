@@ -1,0 +1,20 @@
+# KubeOS: send the administrator an email when this node needs attention.
+#
+# WHY A SEPARATE UNIT: the checks (node NotReady, disk nearly full, certificate
+# expiring) are cheap and independent of the cluster setup, and a failure here must
+# never look like a failed node. The script is warn-only and exits 0 when there is no
+# address or no SMTP relay.
+[Unit]
+Description=KubeOS alerts (email the administrator)
+Documentation=https://kubeos.in/
+ConditionKernelCommandLine=!boot=live
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/kubeos-alerts
+# Journal only: an alert is a mail, not something to paint over a login prompt.
+StandardOutput=journal
+StandardError=journal
+TimeoutStartSec=120

@@ -1,0 +1,15 @@
+# KubeOS: run the alert checks every 15 minutes.
+#
+# OnBootSec first, so a node that boots with a full disk says so without waiting for
+# the first interval; OnUnitActiveSec then repeats from the last run.
+[Unit]
+Description=KubeOS alerts every 15 minutes
+
+[Timer]
+OnBootSec=5min
+OnUnitActiveSec=15min
+AccuracySec=1min
+Unit=kubeos-alerts.service
+
+[Install]
+WantedBy=timers.target
