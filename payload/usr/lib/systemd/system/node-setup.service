@@ -28,13 +28,13 @@ ExecStart=/usr/bin/node-setup
 ExecStart=/usr/bin/node-ready
 Restart=on-failure
 RestartSec=60
-# 2026-11-29: journal AND console, for now. The boot is verbose (no Plymouth
-# splash), and this unit is part of multi-user.target, so the login prompt does not
-# appear until it finishes - with journal-only output the machine looked stuck on a
-# silent console for minutes (user: "installation completed and but after rebooted
-# and showing this and stuck"). Restore `journal` when the splash comes back.
-StandardOutput=journal+console
-StandardError=journal+console
+# Journal only, never the console. This unit is no longer part of multi-user.target
+# (node-setup.timer starts it after the boot), so it cannot hold the login prompt -
+# and its output used to appear ON the login prompt minutes after it was drawn, which
+# is what the user saw (2026-11-29: "at login prompt it shows log messages suddenly").
+# Watch it with: journalctl -u node-setup -b -f
+StandardOutput=journal
+StandardError=journal
 TimeoutStartSec=1800
 
 # No [Install]: node-setup.timer starts this unit after the boot, so the login

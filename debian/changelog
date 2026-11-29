@@ -1,3 +1,14 @@
+kubeos-cli (1.0.0-17) trixie; urgency=medium
+
+  * node-setup.service writes to the journal only again. 1.0.0-14 sent it to the
+    console as well, to make a first boot that looked stuck visible - but the unit is
+    no longer part of multi-user.target (node-setup.timer starts it after the boot),
+    so its output now lands ON the login prompt minutes after it was drawn (user,
+    2026-11-29: "at login prompt it shows log messages suddenly. so it annoy user").
+    Watch it with journalctl -u node-setup -b -f.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 16:30:00 +0530
+
 kubeos-cli (1.0.0-16) trixie; urgency=medium
 
   * kubeos-alerts: the node now tells the administrator when something needs
