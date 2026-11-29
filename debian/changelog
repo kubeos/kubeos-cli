@@ -1,3 +1,16 @@
+kubeos-cli (1.0.0-22) trixie; urgency=medium
+
+  * node-setup is part of multi-user.target again, and the local getty is ordered
+    After=node-setup.service: the login prompt appears when the node is Ready, which is
+    the d-i behaviour the user asked for (2026-11-29: "yeah this is what i want.. on
+    that time i only said to do like that for reducing as much user wait time"). The
+    setup's own messages are on the console while it runs, so the wait is visible.
+  * node-ready starts kubeos-dashboard-install.service BLOCKING, so the dashboard is
+    installed before the prompt is drawn; the 2-minute timer stays as the fallback.
+  * node-setup.timer is gone (it existed only to keep the unit out of the boot).
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 18:55:00 +0530
+
 kubeos-cli (1.0.0-21) trixie; urgency=medium
 
   * node-ready starts kubeos-dashboard-install.service as soon as the API is up, with

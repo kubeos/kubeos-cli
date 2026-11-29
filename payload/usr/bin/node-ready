@@ -173,9 +173,11 @@ fi
 #    instead of minutes later (user, 2026-11-29: "in previous debians installer
 #    everything will be ready in 10s including dashboard"). The timer stays as the
 #    fallback for a node whose setup failed; the installer is idempotent.
-# --no-block: node-ready must not wait for the dashboard; the installer is a oneshot
-# that copies the release and writes its units, and the marker below is about the NODE.
-if systemctl start --no-block kubeos-dashboard-install.service 2>/dev/null; then
+# Blocking on purpose: the dashboard must be installed before the login prompt is
+# drawn, so the user finds a working dashboard the moment the node is usable (the d-i
+# behaviour). It is a oneshot that copies the release and writes its units - a few
+# seconds - and the timer stays as the fallback if it fails.
+if systemctl start kubeos-dashboard-install.service 2>/dev/null; then
     log "dashboard: install started (the timer is only a fallback now)"
 else
     log "WARNING: could not start kubeos-dashboard-install.service; the timer will retry"

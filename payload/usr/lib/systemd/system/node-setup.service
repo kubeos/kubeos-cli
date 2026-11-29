@@ -37,5 +37,11 @@ StandardOutput=journal
 StandardError=journal
 TimeoutStartSec=1800
 
-# No [Install]: node-setup.timer starts this unit after the boot, so the login
-# prompt does not wait for kubeadm init (2026-11-29).
+# WantedBy=multi-user.target: the login prompt WAITS for the cluster, on purpose.
+# The d-i flow did the same, and the user wants it back (2026-11-29: "yeah this is
+# what i want.. on that time i only said to do like that for reducing as much user
+# wait time"). Waiting at the boot screen with the setup's own messages is better
+# than a prompt that appears and then does nothing for a minute.
+
+[Install]
+WantedBy=multi-user.target
