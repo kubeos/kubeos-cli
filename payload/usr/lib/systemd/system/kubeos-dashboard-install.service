@@ -12,7 +12,6 @@
 Description=KubeOS dashboard install (the release shipped in this image)
 Documentation=https://kubeos.in/
 After=node-setup.service kubelet.service network-online.target
-Wants=node-setup.service
 # Either identity will do: the control plane's admin.conf, or (on a worker) the dashboard
 # kubeconfig from the join. The '|' prefix makes conditions OR-ed instead of AND-ed.
 ConditionPathExists=|/etc/kubernetes/admin.conf
@@ -27,5 +26,5 @@ ExecStart=/usr/bin/kubeos-dashboard-install
 TimeoutStartSec=600
 Nice=5
 
-[Install]
-WantedBy=multi-user.target
+# No [Install]: kubeos-dashboard-install.timer starts this unit five minutes after
+# the boot, when node-setup has brought the API up (2026-11-29).

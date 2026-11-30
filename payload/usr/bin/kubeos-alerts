@@ -1,0 +1,212 @@
+#!/usr/bin/python3
+# KubeOS alerts: tell the administrator when this node needs attention.
+#
+# WHEN   Every 15 minutes from kubeos-alerts.timer, and by hand:
+#            kubeos-alerts            # check and send what is due
+#            kubeos-alerts --dry-run  # print what would be sent, send nothing
+# WHY    A KubeOS node is an appliance: nobody watches a console. The address comes
+#        from the installer (or the dashboard's Notifications page) and the relay from
+#        /etc/kubeos/smtp.conf; both are optional, and with either missing this script
+#        says so once and exits 0 - a node without mail is still a working node.
+# SAFE   Read-only apart from /var/lib/kubeos/alerts-state.json (the "already told
+#        them" record) and the mail it sends. Every check is independent: one failing
+#        check never stops the others, and nothing here changes the cluster.
+#
+# ADDING A CHECK: write a function that returns (key, subject, body) or None, and add
+# it to CHECKS. The key is what the state file remembers, so a check that keeps
+# failing is mailed once per REMIND_SECONDS instead of every run.
+import json
+import os
+import shutil
+import subprocess
+import sys
+import time
+
+ADMIN_EMAIL = "/etc/kubeos/admin-email"
+SMTP_CONF = "/etc/kubeos/smtp.conf"
+STATE = "/var/lib/kubeos/alerts-state.json"
+ADMIN_CONF = "/etc/kubernetes/admin.conf"
+DASHBOARD_KUBECONFIG = "/etc/kubeos-dashboard/kubeconfig"
+DATA_MOUNT = "/opt/local-path-provisioner"
+DISK_WARN_PERCENT = 90
+CERT_WARN_DAYS = 30
+REMIND_SECONDS = 24 * 3600
+
+
+def log(message):
+    print("kubeos-alerts: %s" % message, flush=True)
+
+
+def read(path):
+    try:
+        with open(path) as fh:
+            return fh.read().strip()
+    except OSError:
+        return ""
+
+
+def kubeconfig():
+    for path in (ADMIN_CONF, DASHBOARD_KUBECONFIG):
+        if os.path.exists(path):
+            return path
+    return ""
+
+
+def kubectl(*args):
+    conf = kubeconfig()
+    if not conf:
+        return ""
+    proc = subprocess.run(["/usr/bin/kubectl", "--kubeconfig", conf, *args],
+                          capture_output=True, text=True, timeout=30)
+    return (proc.stdout or "").strip()
+
+
+# --- the checks -------------------------------------------------------------
+def check_node_ready():
+    """The node object says NotReady, or the API cannot be reached at all."""
+    host = os.uname().nodename
+    state = kubectl("get", "node", host, "-o",
+                    'jsonpath={.status.conditions[?(@.type=="Ready")].status}')
+    if state == "True":
+        return None
+    if not state:
+        return ("node-unreachable", "KubeOS: the API server is not answering",
+                "kubectl could not read this node's Ready condition on %s.\n"
+                "The control plane may be down. Check: systemctl status etcd "
+                "kube-apiserver kube-controller-manager kube-scheduler" % host)
+    return ("node-notready", "KubeOS: node %s is NotReady" % host,
+            "The node reports Ready=%s.\nCheck: kubectl describe node %s\n"
+            "and: journalctl -u kubelet -b" % (state, host))
+
+
+def check_disk():
+    """Root or the pod-data volume is nearly full."""
+    for mount in ("/", DATA_MOUNT):
+        if not os.path.ismount(mount):
+            continue
+        proc = subprocess.run(["/usr/bin/df", "-P", mount], capture_output=True, text=True)
+        lines = (proc.stdout or "").strip().splitlines()
+        if len(lines) < 2:
+            continue
+        fields = lines[1].split()
+        try:
+            percent = int(fields[4].rstrip("%"))
+        except (IndexError, ValueError):
+            continue
+        if percent >= DISK_WARN_PERCENT:
+            return ("disk-%s" % mount.strip("/").replace("/", "-") or "disk-root",
+                    "KubeOS: %s is %d%% full" % (mount, percent),
+                    "%s on this node is %d%% full (%s of %s used).\n"
+                    "Free space, or grow the volume from the dashboard's Disks page."
+                    % (mount, percent, fields[2], fields[1]))
+    return None
+
+
+def check_certificates():
+    """A control-plane certificate expires soon."""
+    cert = "/etc/kubernetes/pki/apiserver.crt"
+    if not os.path.exists(cert):
+        return None
+    proc = subprocess.run(["/usr/bin/openssl", "x509", "-enddate", "-noout", "-in", cert],
+                          capture_output=True, text=True, timeout=15)
+    text = (proc.stdout or "").strip()
+    if "=" not in text:
+        return None
+    try:
+        expires = time.mktime(time.strptime(text.split("=", 1)[1].strip(),
+                                            "%b %d %H:%M:%S %Y %Z"))
+    except ValueError:
+        return None
+    days = int((expires - time.time()) / 86400)
+    if days > CERT_WARN_DAYS:
+        return None
+    return ("cert-apiserver", "KubeOS: the API server certificate expires in %d days" % days,
+            "The control-plane certificate %s expires in %d days.\n"
+            "Renew it with: kubeadm certs renew all && systemctl restart "
+            "etcd kube-apiserver kube-controller-manager kube-scheduler kubelet"
+            % (cert, days))
+
+
+CHECKS = (check_node_ready, check_disk, check_certificates)
+
+
+# --- sending ----------------------------------------------------------------
+def smtp_configured():
+    for line in read(SMTP_CONF).splitlines():
+        if line.startswith("host=") and line.split("=", 1)[1].strip():
+            return True
+    return False
+
+
+def send(to, subject, body):
+    msmtp = shutil.which("msmtp")
+    if not msmtp:
+        log("msmtp is not installed; cannot send")
+        return False
+    host = os.uname().nodename
+    message = ("From: kubeos@%s\nTo: %s\nSubject: %s\nDate: %s\n\n%s\n"
+               % (host, to, subject, time.strftime("%a, %d %b %Y %H:%M:%S %z"), body))
+    proc = subprocess.run([msmtp, "-a", "kubeos", "--", to], input=message,
+                          text=True, capture_output=True, timeout=60)
+    if proc.returncode != 0:
+        log("msmtp failed: %s" % (proc.stderr or proc.stdout).strip()[:300])
+        return False
+    return True
+
+
+def load_state():
+    try:
+        with open(STATE) as fh:
+            return json.load(fh)
+    except (OSError, ValueError):
+        return {}
+
+
+def save_state(state):
+    try:
+        os.makedirs(os.path.dirname(STATE), exist_ok=True)
+        with open(STATE, "w") as fh:
+            json.dump(state, fh)
+    except OSError as exc:
+        log("could not save %s: %s" % (STATE, exc))
+
+
+def main(argv):
+    dry = "--dry-run" in argv
+    to = read(ADMIN_EMAIL)
+    if not to:
+        log("no administrator address in %s; nothing to do" % ADMIN_EMAIL)
+        return 0
+    if not smtp_configured():
+        log("no SMTP relay in %s; nothing can be delivered" % SMTP_CONF)
+        return 0
+    state = load_state()
+    now = time.time()
+    sent = 0
+    for check in CHECKS:
+        try:
+            finding = check()
+        except Exception as exc:                      # noqa: BLE001 - one check must not stop the rest
+            log("%s failed: %s" % (check.__name__, exc))
+            continue
+        if not finding:
+            continue
+        key, subject, body = finding
+        last = float(state.get(key, 0))
+        if now - last < REMIND_SECONDS:
+            log("%s: already reported %.0f min ago" % (key, (now - last) / 60))
+            continue
+        if dry:
+            log("would send %r to %s" % (subject, to))
+            continue
+        if send(to, subject, body):
+            state[key] = now
+            sent += 1
+            log("sent %r to %s" % (subject, to))
+    if not dry:
+        save_state(state)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv[1:]))
