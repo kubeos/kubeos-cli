@@ -318,7 +318,7 @@ else
     # No --cri-socket here: the cert/key/kubeconfig phases talk to no runtime and
     # kubeadm rejects the flag on them (measured on an installed node, 2026-11-11).
     log "generating the node PKI (kubeadm init phase certs all)"
-    if ! kubeadm init phase certs all; then
+    if ! kubeadm init phase certs all --apiserver-advertise-address="$NODE_IP"; then
         die "kubeadm init phase certs all failed; see journalctl -u node-setup -b"
     fi
 fi
@@ -327,7 +327,8 @@ if [ -f "$ADMIN_CONF" ] && [ -f "$KUBELET_CONF" ] && [ -f "$PROXY_CONF" ]; then
     log "kubeconfigs already present, skipping the kubeconfig phases"
 else
     log "generating admin/kubelet/controller-manager/scheduler kubeconfigs"
-    kubeadm init phase kubeconfig all || die "kubeadm init phase kubeconfig all failed"
+    kubeadm init phase kubeconfig all --apiserver-advertise-address="$NODE_IP" \
+        || die "kubeadm init phase kubeconfig all failed"
     # The kube-proxy kubeconfig is NOT one of the `phase kubeconfig` subcommands
     # (admin, kubelet, controller-manager, scheduler, user, all - measured on an
     # installed node, 2026-11-11: "unknown command kube-proxy"). kubeadm creates it
@@ -362,10 +363,11 @@ if [ -f "$PKI/ca.crt" ] && ! pki_is_ours; then
            /etc/kubernetes/controller-manager.conf /etc/kubernetes/scheduler.conf \
            /etc/kubernetes/super-admin.conf
     install -d -m 0700 "$PKI"
-    if ! kubeadm init phase certs all; then
+    if ! kubeadm init phase certs all --apiserver-advertise-address="$NODE_IP"; then
         die "certificate regeneration failed"
     fi
-    kubeadm init phase kubeconfig all || die "kubeconfig regeneration failed"
+    kubeadm init phase kubeconfig all --apiserver-advertise-address="$NODE_IP" \
+        || die "kubeconfig regeneration failed"
     kubeadm kubeconfig user --client-name=system:kube-proxy \
         --org=system:node-proxier > "$PROXY_CONF" \
         || die "could not regenerate the kube-proxy kubeconfig"
@@ -830,8 +832,14 @@ else
             break
         fi
         _i=$((_i + 1))
-        if [ "$_i" -ge 30 ]; then
-            log "WARNING: the metrics API did not answer within 60 s; 'kubectl top' may be unavailable"
+        # 5 x 2 s, not 30 x 2 s. This wait is BEST EFFORT and it sits inside
+        # node-setup.service, which kubeos-dashboard-install.service is ordered
+        # After= - so a metrics-server that never answers used to hold the DASHBOARD
+        # for a full minute (measured 2026-11-30: node Ready at 02:38:16, dashboard
+        # installed 02:39:25, the 60 s wait in between). Ten seconds is enough for a
+        # healthy metrics-server; a broken one must not delay the dashboard.
+        if [ "$_i" -ge 5 ]; then
+            log "WARNING: the metrics API did not answer within 10 s; 'kubectl top' may be unavailable"
             log "WARNING: check: systemctl status kubeos-metrics-server; kubectl get apiservice v1beta1.metrics.k8s.io -o yaml"
             break
         fi

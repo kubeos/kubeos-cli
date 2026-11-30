@@ -169,18 +169,21 @@ fi
 
 # 10. The dashboard, NOW that the API is up. It used to be a 5-minute timer because
 #    nothing knew when the cluster was ready; the end of node-ready is exactly that
-#    moment, so start it here and the dashboard is installed about a minute after boot
-#    instead of minutes later (user, 2026-11-29: "in previous debians installer
-#    everything will be ready in 10s including dashboard"). The timer stays as the
-#    fallback for a node whose setup failed; the installer is idempotent.
-# Blocking on purpose: the dashboard must be installed before the login prompt is
-# drawn, so the user finds a working dashboard the moment the node is usable (the d-i
-# behaviour). It is a oneshot that copies the release and writes its units - a few
-# seconds - and the timer stays as the fallback if it fails.
-if systemctl start kubeos-dashboard-install.service 2>/dev/null; then
-    log "dashboard: install started (the timer is only a fallback now)"
+#    moment, so start it here and the dashboard is installed seconds after boot
+#    (user, 2026-11-29: "in previous debians installer everything will be ready in 10s
+#    including dashboard").
+# --no-block is NOT optional. kubeos-dashboard-install.service carries
+# `After=node-setup.service`, and this script runs INSIDE node-setup.service: a
+# blocking `systemctl start` waits for the install job, which waits for this unit's
+# start job to finish, which waits for this script - a deadlock. Measured 2026-11-30:
+# the dashboard never came up, the install job sat in the queue until its 600 s
+# timeout, and the only thing that ever installed it was the 2-minute timer. With
+# --no-block the job is queued, this script returns, node-setup finishes, and the
+# install runs immediately after it.
+if systemctl start --no-block kubeos-dashboard-install.service 2>/dev/null; then
+    log "dashboard: install queued (runs as soon as this unit finishes)"
 else
-    log "WARNING: could not start kubeos-dashboard-install.service; the timer will retry"
+    log "WARNING: could not queue kubeos-dashboard-install.service; run it by hand: systemctl start kubeos-dashboard-install"
 fi
 
 # 11. Success marker: node-setup.service uses it as its "already done"

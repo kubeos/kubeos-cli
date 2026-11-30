@@ -1,3 +1,72 @@
+kubeos-cli (1.0.0-27) trixie; urgency=medium
+
+  * The metrics-server wait no longer holds the dashboard for a minute. The wait is
+    best effort, but it runs inside node-setup.service, and
+    kubeos-dashboard-install.service is ordered After=node-setup.service - so a
+    metrics-server that never answers delayed the DASHBOARD by the full 60 s.
+    Measured 2026-11-30 on a fresh install: node Ready at 02:38:16, dashboard
+    installed at 02:39:25, the 60 s wait in between (the APIService was
+    FailedDiscoveryCheck). 5 x 2 s instead of 30 x 2 s: a healthy metrics-server
+    answers in a few seconds, and a broken one must not delay the dashboard.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 30 Nov 2026 02:55:00 +0530
+
+kubeos-cli (1.0.0-26) trixie; urgency=medium
+
+  * The dashboard install no longer deadlocks, and its 2-minute timer is gone.
+    node-ready runs INSIDE node-setup.service and started
+    kubeos-dashboard-install.service with a blocking `systemctl start`, while that
+    unit carries `After=node-setup.service` - so the install job waited for the unit
+    that was waiting for it. Measured 2026-11-30 on a fresh install: the dashboard
+    never came up, the job sat in the queue until its 600 s timeout, and the only
+    thing that ever installed it was the 2-minute timer (user: "who said you keep
+    timers fk.. in previous debian installer it ready within 10s"). `--no-block`
+    queues the job and returns, so it runs the moment node-setup finishes - seconds
+    after boot, not minutes. The timer is deleted (user's request); the install
+    script is idempotent, so a failed install is `systemctl start
+    kubeos-dashboard-install` by hand.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 30 Nov 2026 01:15:00 +0530
+
+kubeos-cli (1.0.0-25) trixie; urgency=medium
+
+  * node-setup is journal-only again, because the login prompt no longer waits for
+    it. The custom kubeos-getty.service is deleted (user, 2026-11-29: "remove that
+    fking getty") and the stock getty@tty1 starts at boot in parallel with the
+    setup, so console output from this unit would land on the prompt the user is
+    typing at - the exact complaint that made 1.0.0-21 journal-only in the first
+    place. 1.0.0-24's journal+console was only right while the getty was ordered
+    After=node-setup.service.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 29 Nov 2026 23:55:00 +0530
+
+kubeos-cli (1.0.0-24) trixie; urgency=medium
+
+  * node-setup writes to the console again, because the login prompt waits for it.
+    1.0.0-22 put the unit back in multi-user.target and ordered the getty
+    After=node-setup.service, but kept the journal-only output that 1.0.0-21 had
+    chosen for the timer era - so the first boot showed a black screen for the
+    whole setup and looked exactly like a hang ("no login prompt coming after
+    installed the system", 2026-11-29). The console is the boot screen until the
+    prompt is drawn, so the setup's own messages are what makes the wait visible;
+    they cannot land on the prompt any more because the prompt does not exist
+    until the unit finishes.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 29 Nov 2026 23:45:00 +0530
+
+kubeos-cli (1.0.0-23) trixie; urgency=medium
+
+  * The kubeadm phases are told the node's address explicitly
+    (`--apiserver-advertise-address=$NODE_IP`). Without it kubeadm baked the address
+    of the machine it ran on into the certificates and the kubeconfigs - and the
+    prepare runs inside the installer's chroot, where that is the LIVE session's
+    address. Measured 2026-11-29 on a fresh install: `/etc/kubernetes/admin.conf`
+    pointed at 192.168.122.103:6443 while the installed node was 192.168.122.10, so
+    `kubectl get --raw /readyz` could never succeed, node-setup restarted three times
+    and the node never registered.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 29 Nov 2026 23:15:00 +0530
+
 kubeos-cli (1.0.0-22) trixie; urgency=medium
 
   * node-setup is part of multi-user.target again, and the local getty is ordered

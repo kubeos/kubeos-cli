@@ -28,11 +28,12 @@ ExecStart=/usr/bin/node-setup
 ExecStart=/usr/bin/node-ready
 Restart=on-failure
 RestartSec=60
-# Journal only, never the console. This unit is no longer part of multi-user.target
-# (node-setup.timer starts it after the boot), so it cannot hold the login prompt -
-# and its output used to appear ON the login prompt minutes after it was drawn, which
-# is what the user saw (2026-11-29: "at login prompt it shows log messages suddenly").
-# Watch it with: journalctl -u node-setup -b -f
+# Journal only. The login prompt no longer waits for this unit: the custom
+# kubeos-getty.service is gone and the stock getty@tty1 starts at boot, in parallel
+# with the setup (user, 2026-11-29: "remove that fking getty"). Console output here
+# would therefore land ON the prompt the user is typing at, which is exactly what
+# they complained about earlier ("at login prompt it shows log messages suddenly").
+# Watch the setup with: journalctl -u node-setup -b -f
 StandardOutput=journal
 StandardError=journal
 TimeoutStartSec=1800
