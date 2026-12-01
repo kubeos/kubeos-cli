@@ -1,3 +1,47 @@
+kubeos-cli (1.0.0-33) trixie; urgency=medium
+
+  * node-setup: remove the backticks from the CoreDNS comment. The Corefile is
+    written through an UNQUOTED heredoc, so the shell executed the backticked words
+    and the Corefile ended up containing the output of ss - CoreDNS then failed with
+    "Unknown directive 'u_str'" in a restart loop, node-setup failed, and the
+    dashboard never installed (measured 2026-12-01 on the UEFI install).
+
+ -- KubeOS <mail@kubeos.in>  Mon, 01 Dec 2026 16:05:00 +0530
+
+kubeos-cli (1.0.0-32) trixie; urgency=medium
+
+  * node-setup: bind CoreDNS's `ready` plugin to 127.0.0.1:8181. Without an address
+    it listens on :8181 on every interface (measured 2026-12-01: `ss` showed *:8181).
+ -- KubeOS <mail@kubeos.in>  Mon, 01 Dec 2026 15:05:00 +0530
+
+kubeos-cli (1.0.0-31) trixie; urgency=medium
+
+  * node-setup: pin the kube-proxy kubeconfig's server URL to the node's own
+    address. `kubeadm kubeconfig user` took it from the cluster configuration, which
+    in the installer's chroot is the LIVE session's IP - so on a fresh install
+    kube-proxy could not reach the API server, no Service was ever programmed, the
+    metrics API stayed FailedDiscoveryCheck and `kubectl top` failed (measured
+    2026-12-01: kube-proxy.conf pointed at 192.168.122.164 while the node was
+    192.168.122.15).
+
+ -- KubeOS <mail@kubeos.in>  Mon, 01 Dec 2026 14:50:00 +0530
+
+kubeos-cli (1.0.0-30) trixie; urgency=medium
+
+  * node-setup: reserve CPU/memory/ephemeral-storage for the OS and the host
+    services (systemReserved/kubeReserved) and raise the memory eviction floor, so a
+    workload cannot OOM-kill etcd or kube-apiserver - the kubelet cannot see the
+    control plane because it runs as systemd services, not pods.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 01 Dec 2026 13:50:00 +0530
+
+kubeos-cli (1.0.0-29) trixie; urgency=medium
+
+  * node-setup.service: order the first boot after time-sync.target, so kubeadm
+    generates the node PKI with a synced clock (etcd is sensitive to clock skew).
+
+ -- KubeOS <mail@kubeos.in>  Mon, 01 Dec 2026 13:05:00 +0530
+
 kubeos-cli (1.0.0-28) trixie; urgency=medium
 
   * Relicensed to AGPL-3.0: this package's own code is now under the GNU Affero
