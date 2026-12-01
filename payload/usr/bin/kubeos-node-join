@@ -172,15 +172,22 @@ adopt_dashboard() {
     for candidate in /usr/share/kubeos/dashboard/install.sh /root/kubeos-dashboard-*/install.sh; do
         [ -x "$candidate" ] && { installer=$candidate; break; }
     done
+    installed=0
     if [ -n "$installer" ]; then
         log "re-pointing this node's dashboard with $installer"
         if "$installer" --kubeconfig "$JOIN_DASHBOARD_CONF" --no-start >/dev/null 2>&1; then
+            installed=1
             log "dashboard kubeconfig installed"
         else
             log "the image's installer failed; falling back to copying the kubeconfig"
         fi
     fi
-    if ! cmp -s "$JOIN_DASHBOARD_CONF" "$DASHBOARD_KUBECONFIG"; then
+    # Only copy the join string's kubeconfig when install.sh did NOT install one. The installer
+    # exchanges the join string's short-lived token for a long-lived token for this node (see
+    # install.sh "durable dashboard identity"), so its kubeconfig is deliberately DIFFERENT from
+    # the handover one - the old unconditional `cmp` treated that difference as "not installed"
+    # and overwrote the long-lived token with the 1-hour one.
+    if [ "$installed" -eq 0 ] && ! cmp -s "$JOIN_DASHBOARD_CONF" "$DASHBOARD_KUBECONFIG"; then
         owner=kubeos-dashboard
         if ! getent passwd "$owner" >/dev/null 2>&1; then owner=root; fi
         install -m 0600 -o "$owner" -g "$owner" "$JOIN_DASHBOARD_CONF" "$DASHBOARD_KUBECONFIG" ||

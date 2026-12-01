@@ -14,7 +14,10 @@
 # SAFE   Refuses to do anything when it should not:
 #          * this machine is still a member of the cluster its dashboard points at, or
 #          * it is a control plane whose cluster still has OTHER nodes (that would fork one
-#            cluster into two).
+#            cluster into two), or
+#          * the cluster cannot be asked at all (API down, broken kubeconfig): "cannot ask" is
+#            not "not a member", so the script refuses unless the operator sets
+#            KUBEOS_STANDALONE_ALLOW_UNKNOWN=1.
 #        It only ever touches THIS machine's local Kubernetes state, which - in the state that
 #        triggers it - belongs to nobody. kubeos-storage-init (re-run by node-setup.service) is
 #        idempotent: it checks blkid before formatting, so pod data is never re-created.
@@ -45,12 +48,29 @@ INSTALL_SH_CANDIDATES="/usr/share/kubeos/dashboard/install.sh
 HOST=$(cat /etc/hostname 2>/dev/null || hostname)
 
 # ---- 1. refuse when there is nothing to do ---------------------------------
+# "Still a member?" must distinguish the API ANSWERING "not found" (the node was removed -
+# proceed) from the API NOT ANSWERING (network down, apiserver restarting, broken kubeconfig -
+# refuse: we cannot know). The old version discarded stderr and treated every failure as
+# "removed", which wiped a live node during an API outage.
+asked=0
 if [ -s "$DASHBOARD_KUBECONFIG" ] && [ -x "$KUBECTL" ]; then
-    if "$KUBECTL" --kubeconfig "$DASHBOARD_KUBECONFIG" get node "$HOST" -o name \
-        >/dev/null 2>&1; then
+    asked=1
+    if member_error=$("$KUBECTL" --kubeconfig "$DASHBOARD_KUBECONFIG" get node "$HOST" -o name 2>&1); then
         log "this machine is still a node of the cluster its dashboard points at - nothing to do"
         exit 0
     fi
+    case $member_error in
+        *NotFound*|*"not found"*)
+            log "the cluster answered: this node is not a member any more - rebuilding as standalone"
+            ;;
+        *)
+            if [ "${KUBEOS_STANDALONE_ALLOW_UNKNOWN:-0}" = "1" ]; then
+                log "WARNING: could not ask the cluster whether this node is a member, continuing because KUBEOS_STANDALONE_ALLOW_UNKNOWN=1"
+            else
+                die "cannot ask the cluster whether this node is still a member ($member_error). Refusing to wipe it. Re-run with KUBEOS_STANDALONE_ALLOW_UNKNOWN=1 if you know the cluster is gone."
+            fi
+            ;;
+    esac
 fi
 
 # A control plane that still has other nodes must not promote itself: it would become a second,
@@ -60,8 +80,9 @@ fi
 # answer" into "no other nodes" - the answer that permits forking a live cluster (same defect as
 # the guard in kubeos-node-join, found in the 2026-11-13 audit).
 if [ -f "$ADMIN_CONF" ] && [ -x "$KUBECTL" ]; then
+    asked=1
     if node_names=$("$KUBECTL" --kubeconfig "$ADMIN_CONF" get nodes --no-headers \
-            -o custom-columns=NAME:.metadata.name 2>/dev/null); then
+            -o custom-columns=NAME:.metadata.name 2>&1); then
         # shellcheck disable=SC2126  # same reason as in kubeos-node-join: `grep -c` exits 1 on 0
         other_nodes=$(printf '%s\n' "$node_names" | sed '/^$/d' |
             grep -v -x -F "$HOST" | wc -l)
@@ -69,7 +90,21 @@ if [ -f "$ADMIN_CONF" ] && [ -x "$KUBECTL" ]; then
             die "this machine is the control plane of a cluster that still has ${other_nodes} other node(s); refusing to fork it"
         fi
     else
-        log "note: this machine's cluster did not answer, so it has no members to protect"
+        if [ "${KUBEOS_STANDALONE_ALLOW_UNKNOWN:-0}" = "1" ]; then
+            log "WARNING: could not read this node's own cluster ($node_names), continuing because KUBEOS_STANDALONE_ALLOW_UNKNOWN=1"
+        else
+            die "cannot read this node's own cluster ($ADMIN_CONF): $node_names. Refusing to wipe it. Re-run with KUBEOS_STANDALONE_ALLOW_UNKNOWN=1 if you know it is dead."
+        fi
+    fi
+fi
+
+# Neither kubeconfig exists: there is no way to ask whether this node is still a member. That is
+# "cannot know", not "not a member" - refuse unless the operator says so explicitly.
+if [ "$asked" -eq 0 ]; then
+    if [ "${KUBEOS_STANDALONE_ALLOW_UNKNOWN:-0}" = "1" ]; then
+        log "WARNING: no kubeconfig to ask the cluster with, continuing because KUBEOS_STANDALONE_ALLOW_UNKNOWN=1"
+    else
+        die "no kubeconfig to ask the cluster with ($DASHBOARD_KUBECONFIG or $ADMIN_CONF), so it is impossible to tell whether this node is still a member. Refusing to wipe it. Re-run with KUBEOS_STANDALONE_ALLOW_UNKNOWN=1 if you know the cluster is gone."
     fi
 fi
 
