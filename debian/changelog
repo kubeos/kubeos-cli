@@ -1,3 +1,18 @@
+kubeos-cli (1.0.0-34) trixie; urgency=medium
+
+  * kubeos-node-standalone no longer fails open when the cluster cannot be
+    asked. The membership check discarded kubectl's error and treated every
+    failure as "not a member", so an API outage (or a broken dashboard
+    kubeconfig) during the 120 s standalone window wiped /etc/kubernetes,
+    /var/lib/kubelet, /etc/cni/net.d and /var/lib/etcd. It now distinguishes
+    the API answering "NotFound" (the node was removed - proceed) from the
+    API not answering (refuse), and the control-plane guard refuses when it
+    cannot read the node list instead of logging "no members to protect".
+    An explicit KUBEOS_STANDALONE_ALLOW_UNKNOWN=1 is the only way past an
+    unreadable cluster, matching kubeos-node-join's guard.
+
+ -- KubeOS <mail@kubeos.in>  Tue, 01 Dec 2026 21:00:00 +0530
+
 kubeos-cli (1.0.0-33) trixie; urgency=medium
 
   * node-setup: remove the backticks from the CoreDNS comment. The Corefile is
