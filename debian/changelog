@@ -1,3 +1,15 @@
+kubeos-cli (1.0.0-35) trixie; urgency=medium
+
+  * kubeos-node-join: do not overwrite the dashboard kubeconfig that
+    install.sh just installed. install.sh now exchanges the join string's
+    short-lived token for a long-lived one, so its kubeconfig is deliberately
+    different from the handover one; the old unconditional `cmp` treated that
+    as "not installed" and copied the 1-hour token over the long-lived one.
+    The fallback copy now runs only when install.sh did not install a
+    kubeconfig.
+
+ -- KubeOS <mail@kubeos.in>  Tue, 01 Dec 2026 21:45:00 +0530
+
 kubeos-cli (1.0.0-34) trixie; urgency=medium
 
   * kubeos-node-standalone no longer fails open when the cluster cannot be
