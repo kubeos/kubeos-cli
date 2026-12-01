@@ -341,6 +341,14 @@ else
         --client-name=system:kube-proxy \
         --org=system:node-proxier > "$PROXY_CONF" \
         || die "could not generate the kube-proxy kubeconfig"
+    # `kubeadm kubeconfig user` takes the server URL from the cluster configuration, and
+    # in the installer's chroot that was the LIVE session's address (measured 2026-12-01:
+    # kube-proxy.conf pointed at 192.168.122.164 while the node was 192.168.122.15, so
+    # kube-proxy could not reach the API server and NO Service was ever programmed - the
+    # metrics API stayed FailedDiscoveryCheck and `kubectl top` failed). Pin it to this
+    # node's own address, the same one every other kubeconfig uses.
+    sed -i "s|server: https://[^:]*:6443|server: https://$NODE_IP:6443|" "$PROXY_CONF" \
+        || die "could not pin the kube-proxy kubeconfig to $NODE_IP"
 fi
 
 # --- does this PKI belong to this machine? -----------------------------------
@@ -371,6 +379,8 @@ if [ -f "$PKI/ca.crt" ] && ! pki_is_ours; then
     kubeadm kubeconfig user --client-name=system:kube-proxy \
         --org=system:node-proxier > "$PROXY_CONF" \
         || die "could not regenerate the kube-proxy kubeconfig"
+    sed -i "s|server: https://[^:]*:6443|server: https://$NODE_IP:6443|" "$PROXY_CONF" \
+        || die "could not pin the kube-proxy kubeconfig to $NODE_IP"
 fi
 
 # --- client identities for the two host services ----------------------------
@@ -504,6 +514,29 @@ cgroupDriver: systemd
 rotateCertificates: true
 serverTLSBootstrap: false
 failSwapOn: true
+# Reservations: the kubelet only accounts for PODS. etcd, kube-apiserver,
+# controller-manager, scheduler, the CNI and the rest of KubeOS run as host systemd
+# services, which the kubelet cannot see - so without these it believes all RAM is
+# available to pods and a workload can fill it until the kernel OOM-killer takes etcd
+# or the API server. systemReserved is what the OS and those host services keep,
+# kubeReserved is what the kubelet and the container runtime keep, and evictionHard is
+# the floor the kubelet evicts pods to protect. Deliberately no enforceNodeAllocatable:
+# the reservations subtract from allocatable (which is what protects the host) without
+# requiring system-reserved/kube-reserved cgroups that a minimal image does not create.
+systemReserved:
+  cpu: "250m"
+  memory: "512Mi"
+  ephemeral-storage: "1Gi"
+kubeReserved:
+  cpu: "250m"
+  memory: "512Mi"
+  ephemeral-storage: "1Gi"
+evictionHard:
+  memory.available: "200Mi"
+  nodefs.available: "10%"
+  nodefs.inodesFree: "5%"
+  imagefs.available: "15%"
+  imagefs.inodesFree: "5%"
 EOF
 grep -q staticPodPath "$KUBELET_CONFIG" && die "$KUBELET_CONFIG must not contain staticPodPath"
 
@@ -777,7 +810,13 @@ cat > "$COREFILE" <<EOF
     health {
         lameduck 5s
     }
-    ready
+    # ready has no address by default, and CoreDNS then listens on :8181 on EVERY
+    # interface (measured 2026-12-01: ss showed *:8181). Nothing outside this node
+    # needs it, so bind it to loopback like the health plugin already is.
+    # NOTE: no backticks or $ in these comment lines - this heredoc is UNQUOTED, so
+    # the shell would execute them (the first version used backticks around the
+    # command names and the Corefile ended up containing the output of ss).
+    ready 127.0.0.1:8181
     kubernetes $CLUSTER_DOMAIN in-addr.arpa ip6.arpa {
         kubeconfig $COREDNS_KUBECONFIG
         pods insecure

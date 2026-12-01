@@ -5,8 +5,12 @@ Documentation=https://kubeos.in/
 ConditionKernelCommandLine=!boot=live
 # Run once per machine: the marker is written only when everything succeeded.
 ConditionPathExists=!/var/lib/kubeos/initialized
-After=network-online.target NetworkManager-wait-online.service containerd.service
-Wants=network-online.target NetworkManager-wait-online.service
+# time-sync.target: kubeadm generates the node PKI here, and etcd is sensitive to
+# clock skew - a node whose clock is still 1970 (or a few minutes off) can produce
+# certificates that look valid but fail peer checks. Waiting for the time daemon is
+# cheap; the target is reached immediately when no time daemon is installed.
+After=network-online.target NetworkManager-wait-online.service containerd.service time-sync.target
+Wants=network-online.target NetworkManager-wait-online.service time-sync.target
 Requires=containerd.service
 # Retry a failed node setup instead of needing a human: the scripts are
 # idempotent (node-setup skips kubeadm init when admin.conf exists,
