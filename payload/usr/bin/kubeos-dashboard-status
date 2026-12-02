@@ -1,0 +1,102 @@
+#!/bin/sh
+# KubeOS: dashboard and node health from the CLI.
+#
+# WHEN   on the node, as root:
+#            kubeos-dashboard-status
+# WHY    the dashboard has /healthz and the node-health card; the CLI had no
+#        equivalent. This command checks the dashboard services, the gateway
+#        /healthz, the API server, the node's Ready state, the failed units, the
+#        disks and the versions, and prints a one-screen summary.
+# SAFE   Read-only: systemctl is-active/--failed, curl /healthz, kubectl get/readyz,
+#        etcdctl endpoint health, df. Nothing is changed.
+set -eu
+
+DASHBOARD_URL=https://127.0.0.1:30443
+ADMIN_CONF=/etc/kubernetes/admin.conf
+DASHBOARD_CONF=/etc/kubeos-dashboard/kubeconfig
+NODE=$(hostname)
+failures=0
+
+ok() { printf '  OK    %s\n' "$*"; }
+bad() { printf '  FAIL  %s\n' "$*"; failures=$((failures + 1)); }
+
+printf 'kubeos-dashboard-status: %s\n' "$NODE"
+
+# 1. dashboard services
+units=""
+for unit in kubeos-dashboard kubeos-dashboard-auth kubeos-console; do
+    state=$(systemctl is-active "$unit" 2>/dev/null || true)
+    [ "$state" = "active" ] || units="$units $unit($state)"
+done
+if [ -z "$units" ]; then
+    ok "dashboard services: kubeos-dashboard, kubeos-dashboard-auth, kubeos-console"
+else
+    bad "dashboard services:$units"
+fi
+
+# 2. gateway /healthz (public)
+code=$(curl -sk -m 5 -o /dev/null -w '%{http_code}' "$DASHBOARD_URL/healthz" 2>/dev/null || true)
+[ "$code" = "200" ] && ok "gateway /healthz: 200" || bad "gateway /healthz: ${code:-no answer}"
+
+# 3. failed units
+failed=$(systemctl --failed --no-legend --no-pager 2>/dev/null | awk '{print $1}' | tr '\n' ' ')
+[ -z "$failed" ] && ok "systemd: no failed units" || bad "systemd failed units: $failed"
+
+# 4. API server and node
+conf=""
+[ -r "$ADMIN_CONF" ] && conf=$ADMIN_CONF
+[ -z "$conf" ] && [ -r "$DASHBOARD_CONF" ] && conf=$DASHBOARD_CONF
+if [ -z "$conf" ]; then
+    bad "no kubeconfig ($ADMIN_CONF or $DASHBOARD_CONF)"
+else
+    export KUBECONFIG="$conf"
+    if kubectl get --raw /readyz >/dev/null 2>&1; then
+        ok "API server /readyz: ok"
+    else
+        bad "API server /readyz: not ready"
+    fi
+    status=$(kubectl get node "$NODE" -o jsonpath='{.status.conditions[?(@.type=="Ready")].status}' 2>/dev/null || true)
+    [ "$status" = "True" ] && ok "node $NODE: Ready" || bad "node $NODE: ${status:-not found}"
+    if kubectl get node "$NODE" >/dev/null 2>&1; then
+        ok "membership: member"
+    elif systemctl is-active --quiet kubeos-node-join 2>/dev/null; then
+        bad "membership: joining"
+    else
+        bad "membership: not a member"
+    fi
+fi
+
+# 5. etcd (control plane only)
+if [ -x /usr/local/bin/etcdctl ] && [ -r /etc/kubernetes/pki/etcd/server.crt ]; then
+    if /usr/local/bin/etcdctl --endpoints=https://127.0.0.1:2379 \
+        --cacert=/etc/kubernetes/pki/etcd/ca.crt \
+        --cert=/etc/kubernetes/pki/etcd/server.crt \
+        --key=/etc/kubernetes/pki/etcd/server.key \
+        endpoint health >/dev/null 2>&1; then
+        ok "etcd: healthy"
+    else
+        bad "etcd: unhealthy"
+    fi
+fi
+
+# 6. disk usage
+for path in / /var/lib/kubelet /opt/local-path-provisioner; do
+    [ -d "$path" ] || continue
+    use=$(df -P "$path" 2>/dev/null | awk 'NR==2 {print $5}')
+    [ -n "$use" ] && ok "disk $path: $use used"
+done
+
+# 7. versions
+for cmd in kubelet containerd kubeadm; do
+    if command -v "$cmd" >/dev/null 2>&1; then
+        version=$("$cmd" --version 2>/dev/null | head -1)
+        [ -n "$version" ] && ok "$cmd: $version"
+    fi
+done
+
+if [ "$failures" -eq 0 ]; then
+    printf 'kubeos-dashboard-status: all checks passed\n'
+    exit 0
+fi
+printf 'kubeos-dashboard-status: %d check(s) failed\n' "$failures" >&2
+exit 1

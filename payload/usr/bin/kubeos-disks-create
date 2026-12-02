@@ -1,0 +1,99 @@
+#!/bin/sh
+# KubeOS: create an LVM volume group or thin pool from the CLI.
+#
+# WHEN   on the node, as root:
+#            kubeos-disks-create vg --device /dev/sdb --name kubeos-vg
+#            kubeos-disks-create thinpool --vg kubeos-vg --name kubeos-data --size 10g
+# WHY    the dashboard's Disks page can create these; the shipped CLI could only
+#        report (kubeos-disks-report). A headless/SSH-only operator had no way to
+#        prepare the data disk. This command runs the same checks and the same
+#        pvcreate/vgcreate/lvcreate as the page, with no Pod.
+# SAFE   Refuses a device that is not a whole empty disk (mounted, partitioned, or
+#        already a PV), refuses an existing VG/thin pool, and never deletes anything.
+set -eu
+
+NAME_RE='^[A-Za-z0-9+_.-]+$'
+DEVICE_RE='^/dev/[A-Za-z0-9/._-]+$'
+SIZE_RE='^[0-9]+(\.[0-9]+)?[bBkKmMgGtTpPeE]?$'
+
+log() { printf 'kubeos-disks-create: %s\n' "$*"; }
+die() { printf 'kubeos-disks-create: ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat >&2 <<'USAGE'
+usage:
+  kubeos-disks-create vg --device /dev/sdb --name kubeos-vg
+  kubeos-disks-create thinpool --vg kubeos-vg --name kubeos-data [--size 10g]
+USAGE
+    exit 2
+}
+
+[ "$(id -u)" -eq 0 ] || die "run this as root"
+[ $# -ge 1 ] || usage
+action=$1
+shift
+
+case $action in
+    vg)
+        device=""
+        name=""
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --device) [ $# -ge 2 ] || usage; device=$2; shift 2 ;;
+                --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
+                *) usage ;;
+            esac
+        done
+        [ -n "$device" ] && [ -n "$name" ] || usage
+        printf '%s' "$name" | grep -Eq "$NAME_RE" \
+            || die "invalid volume group name (letters, digits and +_.- only)"
+        case $name in -*) die "the name must not start with '-'" ;; esac
+        printf '%s' "$device" | grep -Eq "$DEVICE_RE" || die "invalid device path"
+        [ -e "$device" ] || die "$device does not exist"
+        kind=$(lsblk -ndo TYPE "$device" 2>/dev/null || true)
+        [ "$kind" = "disk" ] || die "$device is not a whole disk (lsblk says ${kind:-nothing})"
+        mounted=$(findmnt -rn -S "$device" 2>/dev/null || true)
+        [ -z "$mounted" ] || die "$device is mounted: $(printf '%s\n' "$mounted" | head -1)"
+        group=$(pvs --noheadings -o vg_name "$device" 2>/dev/null | tr -d ' ' || true)
+        [ -z "$group" ] || die "$device already belongs to volume group $group"
+        children=$(lsblk -rno NAME "$device" 2>/dev/null | wc -l)
+        [ "$children" -le 1 ] || die "$device has partitions on it; refusing to overwrite it"
+        pvcreate -ff -y "$device" >/dev/null || die "pvcreate failed on $device"
+        vgcreate "$name" "$device" >/dev/null || die "vgcreate failed"
+        log "volume group $name created on $device"
+        ;;
+    thinpool)
+        vg=""
+        name=""
+        size=""
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --vg) [ $# -ge 2 ] || usage; vg=$2; shift 2 ;;
+                --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
+                --size) [ $# -ge 2 ] || usage; size=$2; shift 2 ;;
+                *) usage ;;
+            esac
+        done
+        [ -n "$vg" ] && [ -n "$name" ] || usage
+        printf '%s' "$vg" | grep -Eq "$NAME_RE" || die "invalid volume group name"
+        printf '%s' "$name" | grep -Eq "$NAME_RE" || die "invalid thin pool name"
+        case $vg in -*) die "the volume group name must not start with '-'" ;; esac
+        case $name in -*) die "the thin pool name must not start with '-'" ;; esac
+        if [ -n "$size" ]; then
+            printf '%s' "$size" | grep -Eq "$SIZE_RE" \
+                || die "invalid size (for example 8g, 512m, 1.5t)"
+        fi
+        vgs --noheadings -o vg_name 2>/dev/null | tr -d ' ' | grep -qx "$vg" \
+            || die "volume group $vg does not exist"
+        if [ -n "$size" ]; then
+            lvcreate --type thin-pool -L "$size" -n "$name" "$vg" >/dev/null \
+                || die "lvcreate failed"
+        else
+            lvcreate --type thin-pool -l 100%FREE -n "$name" "$vg" >/dev/null \
+                || die "lvcreate failed"
+        fi
+        log "thin pool $name created in $vg"
+        ;;
+    -h|--help|help) usage ;;
+    *) usage ;;
+esac

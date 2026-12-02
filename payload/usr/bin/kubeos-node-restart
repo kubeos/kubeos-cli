@@ -1,0 +1,24 @@
+#!/bin/sh
+# KubeOS: restart this node, with a typed confirmation.
+#
+# WHEN   on the node, as root:
+#            kubeos-node-restart
+# WHY    the dashboard's Restart button goes through kubeos-console.service, which
+#        runs `systemctl reboot`. The CLI had only `reboot`/`systemctl`, so a script
+#        or a typo could restart the node with no confirmation. This wrapper asks
+#        you to type the hostname first, then runs the same command.
+# SAFE   Refuses unless the typed hostname matches; never runs as non-root.
+set -eu
+
+NODE=$(hostname)
+log() { printf 'kubeos-node-restart: %s\n' "$*"; }
+die() { printf 'kubeos-node-restart: ERROR: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run this as root"
+[ $# -eq 0 ] || { printf 'usage: kubeos-node-restart\n' >&2; exit 2; }
+log "this will restart $NODE"
+printf 'type the hostname (%s) to confirm: ' "$NODE" >&2
+read -r answer || answer=""
+[ "$answer" = "$NODE" ] || die "cancelled (the hostname did not match)"
+log "restarting $NODE"
+systemctl reboot

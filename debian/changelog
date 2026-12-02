@@ -1,3 +1,40 @@
+kubeos-cli (1.0.0-36) trixie; urgency=medium
+
+  * kubeos-node-token: generate the join string from the CLI. The dashboard's
+    "Generate token" button was the only way to produce the KOSJOIN1.… string,
+    so a CLI-only operator could not add a worker. The new command creates the
+    bootstrap token, the kubeos-dashboard ServiceAccount/ClusterRoleBinding and
+    the 1-hour handover kubeconfig, and prints the same string.
+  * kubeos-disks-create: create an LVM volume group or thin pool from the CLI.
+    The Disks page could create them; kubeos-disks-report only reported. The
+    new command runs the same empty-device checks and the same
+    pvcreate/vgcreate/lvcreate as the page.
+  * kubeos-nfs: attach and browse NFS exports from the CLI. The dashboard's NFS
+    page could attach an export as a PV/PVC and browse it; the shipped CLI had
+    only mount.nfs. The new command does the same work with kubectl and
+    mount.nfs, with no Pod.
+  * kubeos-rebalance: plan and run the pod rebalance from the CLI. The
+    Rebalance page computes which pods sit on over-full nodes and deletes only
+    those; the shipped CLI had only kubectl. The new command does the same
+    plan/apply, asks for a typed confirmation, and never deletes a bare pod.
+  * kubeos-node-restart and kubeos-node-poweroff: the dashboard's Restart and
+    Power off buttons go through kubeos-console.service; the CLI had only
+    systemctl/reboot. The new wrappers ask you to type the hostname first, then
+    run the same systemctl command.
+  * kubeos-dashboard-status: the dashboard has /healthz and the node-health
+    card; the CLI had no equivalent. The new command checks the dashboard
+    services, the gateway /healthz, the API server, the node's Ready state, the
+    failed units, the disks and the versions, and exits non-zero on a failure.
+  * kubeos-alerts-config: show, set and test the notification settings from the
+    CLI. The dashboard's Notifications page could edit the administrator address
+    and the SMTP relay; kubeos-alerts only read them. The new command writes the
+    same files and sends the same test message.
+  * postinst: start kubeos-alerts.timer too. Its .wants link only starts it at
+    the next boot, so an install or upgrade on a running node left the alerts
+    timer inactive until a reboot.
+
+ -- KubeOS <mail@kubeos.in>  Wed, 02 Dec 2026 11:15:00 +0530
+
 kubeos-cli (1.0.0-35) trixie; urgency=medium
 
   * kubeos-node-join: do not overwrite the dashboard kubeconfig that
