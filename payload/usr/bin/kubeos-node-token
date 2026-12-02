@@ -1,0 +1,105 @@
+#!/bin/sh
+# KubeOS: generate the join string a worker needs, from the control plane.
+#
+# WHEN   on the control plane, as root:
+#            kubeos-node-token
+#        It prints the KOSJOIN1.… string; give it to the worker:
+#            kubeos-node-join 'KOSJOIN1.…'
+# WHY    the dashboard's "Generate token" button creates the bootstrap token, the
+#        kubeos-dashboard ServiceAccount/ClusterRoleBinding and the handover kubeconfig,
+#        then prints the join string. A CLI-only operator had no way to produce that
+#        string, so adding a worker required a browser. This command does the same work
+#        with kubectl/kubeadm and prints the same string.
+# SAFE   Re-runnable: the ServiceAccount and ClusterRoleBinding are created only if
+#        missing; each run mints a new 1-hour bootstrap token and a new 1-hour handover
+#        token. Nothing is deleted.
+set -eu
+
+ADMIN_CONF=/etc/kubernetes/admin.conf
+NAMESPACE=kubeos-system
+DASHBOARD_SA=kubeos-dashboard
+DASHBOARD_CRB=kubeos:dashboard-join
+TOKEN_TTL=1h
+HANDOVER_TTL=60m
+
+log() { printf 'kubeos-node-token: %s\n' "$*" >&2; }
+die() { printf 'kubeos-node-token: ERROR: %s\n' "$*" >&2; exit 1; }
+
+[ "$(id -u)" -eq 0 ] || die "run this as root"
+[ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on the control plane"
+command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+command -v kubeadm >/dev/null 2>&1 || die "kubeadm is not installed"
+command -v python3 >/dev/null 2>&1 || die "python3 is not installed"
+export KUBECONFIG="$ADMIN_CONF"
+
+# 1. Bootstrap token + endpoint + CA hash, exactly what `kubeadm join` needs.
+join_cmd=$(kubeadm token create --print-join-command --ttl "$TOKEN_TTL" 2>/dev/null) \
+    || die "could not create a bootstrap token (is this cluster initialised?)"
+endpoint=$(printf '%s\n' "$join_cmd" | awk '{for (i = 1; i <= NF; i++) if ($i == "join") { print $(i + 1); exit }}')
+token=$(printf '%s\n' "$join_cmd" | awk '{for (i = 1; i <= NF; i++) if ($i == "--token") { print $(i + 1); exit }}')
+ca_hash=$(printf '%s\n' "$join_cmd" | awk '{for (i = 1; i <= NF; i++) if ($i == "--discovery-token-ca-cert-hash") { print $(i + 1); exit }}')
+[ -n "$endpoint" ] && [ -n "$token" ] && [ -n "$ca_hash" ] \
+    || die "could not read the endpoint, token and CA hash from kubeadm"
+
+# 2. The joining node's dashboard identity: a ServiceAccount, not a Pod.
+if ! out=$(kubectl -n "$NAMESPACE" create serviceaccount "$DASHBOARD_SA" 2>&1); then
+    case $out in
+        *AlreadyExists*|*"already exists"*) : ;;
+        *) die "could not create the $DASHBOARD_SA ServiceAccount: $out" ;;
+    esac
+fi
+if ! out=$(kubectl create clusterrolebinding "$DASHBOARD_CRB" \
+        --clusterrole=cluster-admin \
+        --serviceaccount="$NAMESPACE:$DASHBOARD_SA" 2>&1); then
+    case $out in
+        *AlreadyExists*|*"already exists"*) : ;;
+        *) die "could not create the $DASHBOARD_CRB ClusterRoleBinding: $out" ;;
+    esac
+fi
+
+# 3. A SHORT-LIVED handover token. The worker's install.sh exchanges it for a long-lived
+#    token for the same ServiceAccount and stores that only on the node, so a leaked join
+#    string stops being cluster-admin after HANDOVER_TTL.
+handover_token=$(kubectl -n "$NAMESPACE" create token "$DASHBOARD_SA" --duration="$HANDOVER_TTL") \
+    || die "the cluster did not issue a handover token"
+[ -n "$handover_token" ] || die "the cluster returned an empty handover token"
+
+# 4. The handover kubeconfig: the worker's dashboard must talk to the JOINED cluster.
+ca_data=$(base64 -w0 /etc/kubernetes/pki/ca.crt) || die "could not read the cluster CA"
+kubeconfig=$(cat <<CONFIG
+apiVersion: v1
+kind: Config
+clusters:
+- name: kubeos
+  cluster:
+    server: https://${endpoint}
+    certificate-authority-data: ${ca_data}
+users:
+- name: ${DASHBOARD_SA}
+  user:
+    token: ${handover_token}
+contexts:
+- name: main
+  context:
+    cluster: kubeos
+    user: ${DASHBOARD_SA}
+current-context: main
+CONFIG
+)
+
+# 5. The same bundle the dashboard encodes: endpoint, bootstrap token, CA hash and the
+#    handover kubeconfig, base64url-encoded after the KOSJOIN1. prefix.
+bundle=$(python3 - "$endpoint" "$token" "$ca_hash" "$kubeconfig" <<'PY'
+import json, sys
+endpoint, token, ca_hash, kubeconfig = sys.argv[1:5]
+print(json.dumps({"endpoint": endpoint, "token": token, "caHash": ca_hash,
+                  "kubeconfig": kubeconfig}))
+PY
+)
+encoded=$(python3 - "$bundle" <<'PY'
+import base64, sys
+print("KOSJOIN1." + base64.urlsafe_b64encode(sys.argv[1].encode()).decode().rstrip("="))
+PY
+)
+log "give this to the worker: kubeos-node-join '<string>'"
+printf '%s\n' "$encoded"

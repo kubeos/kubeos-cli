@@ -1,0 +1,199 @@
+#!/usr/bin/python3
+"""KubeOS: rebalance pods from the CLI.
+
+WHEN   on the control plane, as root:
+           kubeos-rebalance plan
+           kubeos-rebalance run
+WHY    the dashboard's Rebalance page computes which pods sit on over-full nodes and
+       deletes only those; the workload's controller recreates them. The shipped CLI
+       had only kubectl, so the operator had to work out the same selection by hand.
+       This command does the same plan/apply with kubectl, with no Pod.
+SAFE   plan is read-only. run asks you to type "rebalance" and deletes only the
+       surplus pods on over-full nodes; bare pods are reported, never deleted.
+"""
+import json
+import os
+import subprocess
+import sys
+
+ADMIN_CONF = "/etc/kubernetes/admin.conf"
+CONFIRM = "rebalance"
+
+
+def die(message):
+    print(f"kubeos-rebalance: ERROR: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def kubectl_json(*args):
+    env = dict(os.environ)
+    env["KUBECONFIG"] = ADMIN_CONF
+    result = subprocess.run(["kubectl", *args], capture_output=True, text=True, env=env)
+    if result.returncode != 0:
+        raise RuntimeError((result.stderr or result.stdout or "kubectl failed").strip()[-400:])
+    return json.loads(result.stdout or "{}")
+
+
+def kubectl_run(*args):
+    env = dict(os.environ)
+    env["KUBECONFIG"] = ADMIN_CONF
+    result = subprocess.run(["kubectl", *args], capture_output=True, text=True, env=env)
+    return result.returncode == 0, (result.stderr or result.stdout or "").strip()[-400:]
+
+
+def plan():
+    nodes = kubectl_json("get", "nodes", "-o", "json")
+    pods = kubectl_json("get", "pods", "-A", "-o", "json")
+
+    eligible = []
+    for item in nodes.get("items", []):
+        meta = item.get("metadata") or {}
+        spec = item.get("spec") or {}
+        status = item.get("status") or {}
+        ready = any(cond.get("type") == "Ready" and cond.get("status") == "True"
+                    for cond in (status.get("conditions") or []))
+        taints = [taint.get("effect") for taint in (spec.get("taints") or [])]
+        if ready and not spec.get("unschedulable") and not (
+                {"NoSchedule", "NoExecute"} & set(taints)):
+            eligible.append(meta.get("name") or "")
+    eligible = [name for name in eligible if name]
+
+    bare = 0
+    pods_by_owner = {}
+    for pod in pods.get("items", []):
+        status = pod.get("status") or {}
+        if (status.get("phase") or "") in ("Succeeded", "Failed"):
+            continue
+        owners = (pod.get("metadata") or {}).get("ownerReferences") or []
+        if not owners:
+            bare += 1
+            continue
+        if (pod.get("metadata") or {}).get("deletionTimestamp"):
+            continue
+        owner = owners[0]
+        key = (owner.get("kind") or "", owner.get("name") or "",
+               (pod.get("metadata") or {}).get("namespace") or "default")
+        pods_by_owner.setdefault(key, []).append(pod)
+
+    rs_to_deploy = {}
+    try:
+        sets = kubectl_json("get", "replicasets", "-A", "-o", "json")
+    except RuntimeError:
+        sets = {}
+    for item in sets.get("items", []):
+        meta = item.get("metadata") or {}
+        for owner in (meta.get("ownerReferences") or []):
+            if owner.get("kind") == "Deployment":
+                rs_to_deploy[((meta.get("namespace") or "default"),
+                               (meta.get("name") or ""))] = owner.get("name") or ""
+
+    workloads, moves = [], []
+    for resource, kind in (("deployments", "Deployment"), ("statefulsets", "StatefulSet")):
+        try:
+            listing = kubectl_json("get", resource, "-A", "-o", "json")
+        except RuntimeError:
+            continue
+        for item in listing.get("items", []):
+            meta = item.get("metadata") or {}
+            spec = item.get("spec") or {}
+            status = item.get("status") or {}
+            replicas = int(spec.get("replicas") or 0)
+            if replicas <= 0:
+                continue
+            namespace = meta.get("namespace") or "default"
+            name = meta.get("name") or ""
+            owned = pods_by_owner.get((kind, name, namespace), [])
+            if kind == "Deployment":
+                owned = []
+                for (owner_kind, owner_name, owner_ns), owned_pods in pods_by_owner.items():
+                    if owner_kind == "ReplicaSet" and owner_ns == namespace and \
+                            rs_to_deploy.get((namespace, owner_name)) == name:
+                        owned.extend(owned_pods)
+            placement = {}
+            for pod in owned:
+                node = (pod.get("spec") or {}).get("nodeName") or ""
+                if node:
+                    placement[node] = placement.get(node, 0) + 1
+            targets = {}
+            if eligible:
+                base, extra = divmod(replicas, len(eligible))
+                ordered = sorted(eligible, key=lambda node: (-placement.get(node, 0), node))
+                for index, node in enumerate(ordered):
+                    targets[node] = base + (1 if index < extra else 0)
+            workload_moves = []
+            for node, count in placement.items():
+                allowed = targets.get(node, count)
+                if count <= allowed:
+                    continue
+                on_node = [pod for pod in owned
+                           if (pod.get("spec") or {}).get("nodeName") == node]
+                workload_moves.extend(on_node[allowed:])
+            workloads.append({"kind": kind, "namespace": namespace, "name": name,
+                              "replicas": replicas,
+                              "ready": int(status.get("readyReplicas") or 0),
+                              "placement": placement,
+                              "would_move": len(workload_moves)})
+            for pod in workload_moves:
+                moves.append((namespace, (pod.get("metadata") or {}).get("name") or "",
+                              kind, name))
+    return workloads, moves, bare
+
+
+def print_plan(workloads, moves, bare):
+    if not workloads:
+        print("no Deployments or StatefulSets with replicas on this cluster")
+    else:
+        print(f"{'WORKLOAD':<44} {'READY':>7}  {'PLACEMENT':<28} {'MOVE':>4}")
+        for workload in workloads:
+            placement = ", ".join(f"{node}:{count}"
+                                  for node, count in sorted(workload["placement"].items()))
+            label = f"{workload['kind']}/{workload['namespace']}/{workload['name']}"
+            print(f"{label:<44} {workload['ready']}/{workload['replicas']:<5}  "
+                  f"{placement:<28} {workload['would_move']:>4}")
+    print(f"\nwould move: {len(moves)} pod(s); bare pods (cannot move): {bare}")
+
+
+def main():
+    if os.geteuid() != 0:
+        die("run this as root")
+    if not os.path.isfile(ADMIN_CONF):
+        die(f"{ADMIN_CONF} is missing - run this on the control plane")
+    if len(sys.argv) != 2 or sys.argv[1] not in ("plan", "run"):
+        print("usage: kubeos-rebalance plan|run", file=sys.stderr)
+        sys.exit(2)
+    try:
+        workloads, moves, bare = plan()
+    except RuntimeError as reason:
+        die(str(reason))
+    print_plan(workloads, moves, bare)
+    if sys.argv[1] == "plan":
+        return
+    if not moves:
+        print("nothing to move")
+        return
+    print(f"\ntype {CONFIRM!r} to delete the {len(moves)} surplus pod(s): ",
+          end="", file=sys.stderr, flush=True)
+    answer = sys.stdin.readline().strip()
+    if answer != CONFIRM:
+        die("cancelled")
+    moved, failed = [], []
+    for namespace, pod_name, kind, workload in moves:
+        ok, error = kubectl_run("-n", namespace, "delete", "pod", pod_name,
+                                "--grace-period=1", "--wait=false")
+        entry = {"namespace": namespace, "pod": pod_name,
+                 "workload": f"{kind}/{workload}"}
+        if ok:
+            moved.append(entry)
+        else:
+            failed.append({**entry, "error": error})
+    print(f"deleted {len(moved)} pod(s); {len(failed)} failure(s)")
+    for entry in moved:
+        print(f"  moved {entry['namespace']}/{entry['pod']} ({entry['workload']})")
+    for entry in failed:
+        print(f"  FAILED {entry['namespace']}/{entry['pod']}: {entry['error']}")
+    if bare:
+        print(f"{bare} bare pod(s) cannot be moved (no controller to recreate them)")
+
+
+if __name__ == "__main__":
+    main()

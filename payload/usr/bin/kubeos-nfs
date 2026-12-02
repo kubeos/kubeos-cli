@@ -1,0 +1,199 @@
+#!/bin/sh
+# KubeOS: attach and browse an NFS export from the CLI.
+#
+# WHEN   on a node, as root:
+#            kubeos-nfs attach --server 192.168.1.10 --path /export/kubeos \
+#                --name nfs-kubeos [--capacity 10Gi] [--access-mode ReadWriteMany] \
+#                [--mount-options nfsvers=4.1] [--reclaim Retain] \
+#                [--claim nfs-kubeos --namespace default]
+#            kubeos-nfs list
+#            kubeos-nfs browse --server 192.168.1.10 --path /export/kubeos \
+#                [--sub dir] [--upload ./file] [--download file]
+# WHY    the dashboard's NFS page can attach an export as a PV/PVC and browse it;
+#        the shipped CLI had only mount.nfs. This command does the same work with
+#        kubectl and mount.nfs, with no Pod.
+# SAFE   attach/list only create/read the PV/PVC objects; browse mounts the export
+#        read-write on the node, refuses a sub path outside the export, and always
+#        unmounts on exit.
+set -eu
+
+ADMIN_CONF=/etc/kubernetes/admin.conf
+CLASS_NAME=nfs-static
+DEFAULT_CAPACITY=10Gi
+DEFAULT_ACCESS=ReadWriteMany
+DEFAULT_OPTIONS=nfsvers=4.1
+DEFAULT_RECLAIM=Retain
+
+log() { printf 'kubeos-nfs: %s\n' "$*"; }
+die() { printf 'kubeos-nfs: ERROR: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat >&2 <<'USAGE'
+usage:
+  kubeos-nfs attach --server <server> --path <export> --name <pv-name>
+      [--capacity 10Gi] [--access-mode ReadWriteMany] [--mount-options nfsvers=4.1]
+      [--reclaim Retain] [--claim <pvc-name> --namespace default]
+  kubeos-nfs list
+  kubeos-nfs browse --server <server> --path <export>
+      [--sub <dir>] [--mount-options nfsvers=4.1] [--upload <file>] [--download <file>]
+USAGE
+    exit 2
+}
+
+valid_name() { printf '%s' "$1" | grep -Eq '^[a-z0-9]([a-z0-9.-]{0,251}[a-z0-9])?$'; }
+valid_server() { printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._:-]+$'; }
+valid_path() { printf '%s' "$1" | grep -Eq '^/[A-Za-z0-9._/-]*$'; }
+valid_access() { case $1 in ReadWriteOnce|ReadOnlyMany|ReadWriteMany|ReadWriteOncePod) return 0 ;; *) return 1 ;; esac; }
+valid_reclaim() { case $1 in Retain|Delete|Recycle) return 0 ;; *) return 1 ;; esac; }
+
+[ "$(id -u)" -eq 0 ] || die "run this as root"
+[ $# -ge 1 ] || usage
+action=$1
+shift
+
+case $action in
+    attach)
+        server=""; path=""; name=""; capacity=$DEFAULT_CAPACITY
+        access=$DEFAULT_ACCESS; options=$DEFAULT_OPTIONS; reclaim=$DEFAULT_RECLAIM
+        claim=""; namespace=default
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --server) [ $# -ge 2 ] || usage; server=$2; shift 2 ;;
+                --path) [ $# -ge 2 ] || usage; path=$2; shift 2 ;;
+                --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
+                --capacity) [ $# -ge 2 ] || usage; capacity=$2; shift 2 ;;
+                --access-mode) [ $# -ge 2 ] || usage; access=$2; shift 2 ;;
+                --mount-options) [ $# -ge 2 ] || usage; options=$2; shift 2 ;;
+                --reclaim) [ $# -ge 2 ] || usage; reclaim=$2; shift 2 ;;
+                --claim) [ $# -ge 2 ] || usage; claim=$2; shift 2 ;;
+                --namespace) [ $# -ge 2 ] || usage; namespace=$2; shift 2 ;;
+                *) usage ;;
+            esac
+        done
+        [ -n "$server" ] && [ -n "$path" ] && [ -n "$name" ] || usage
+        valid_server "$server" || die "invalid NFS server"
+        valid_path "$path" || die "invalid exported path (must start with /)"
+        valid_name "$name" || die "invalid volume name"
+        valid_access "$access" || die "invalid access mode"
+        valid_reclaim "$reclaim" || die "invalid reclaim policy"
+        printf '%s' "$capacity" | grep -Eq '^[0-9]+(\.[0-9]+)?[EPTGMK]i?$' \
+            || die "invalid capacity (for example 10Gi)"
+        [ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on the control plane"
+        export KUBECONFIG="$ADMIN_CONF"
+        command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+
+        mount_options=""
+        old_ifs=$IFS
+        IFS=,
+        for option in $options; do
+            mount_options="$mount_options
+    - $option"
+        done
+        IFS=$old_ifs
+
+        pv=$(cat <<PV
+apiVersion: v1
+kind: PersistentVolume
+metadata:
+  name: ${name}
+  labels:
+    kubeos.io/nfs: "true"
+spec:
+  capacity:
+    storage: ${capacity}
+  accessModes:
+    - ${access}
+  persistentVolumeReclaimPolicy: ${reclaim}
+  storageClassName: ${CLASS_NAME}
+  mountOptions:${mount_options}
+  nfs:
+    server: ${server}
+    path: ${path}
+PV
+)
+        printf '%s\n' "$pv" | kubectl apply -f - >/dev/null || die "could not create the PV"
+        log "PersistentVolume $name created (${server}:${path}, ${capacity}, ${access})"
+
+        if [ -n "$claim" ]; then
+            valid_name "$claim" || die "invalid claim name"
+            valid_name "$namespace" || die "invalid namespace"
+            pvc=$(cat <<PVC
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: ${claim}
+  namespace: ${namespace}
+spec:
+  accessModes:
+    - ${access}
+  storageClassName: ${CLASS_NAME}
+  resources:
+    requests:
+      storage: ${capacity}
+PVC
+)
+            printf '%s\n' "$pvc" | kubectl apply -f - >/dev/null || die "could not create the PVC"
+            log "PersistentVolumeClaim $namespace/$claim created"
+        fi
+        ;;
+    list)
+        [ $# -eq 0 ] || usage
+        [ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on the control plane"
+        export KUBECONFIG="$ADMIN_CONF"
+        command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+        printf 'NAME\tCAPACITY\tACCESS\tCLASS\tSERVER\tPATH\n'
+        kubectl get pv -o custom-columns='NAME:.metadata.name,CAPACITY:.spec.capacity.storage,ACCESS:.spec.accessModes[*],CLASS:.spec.storageClassName,SERVER:.spec.nfs.server,PATH:.spec.nfs.path' --no-headers 2>/dev/null \
+            | awk -v c="$CLASS_NAME" '$4 == c' || true
+        printf '\nNAMESPACE\tNAME\tCLASS\tCAPACITY\n'
+        kubectl get pvc -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLASS:.spec.storageClassName,CAPACITY:.spec.resources.requests.storage' --no-headers 2>/dev/null \
+            | awk -v c="$CLASS_NAME" '$3 == c' || true
+        ;;
+    browse)
+        server=""; path=""; sub=""; options=$DEFAULT_OPTIONS
+        upload=""; download=""
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --server) [ $# -ge 2 ] || usage; server=$2; shift 2 ;;
+                --path) [ $# -ge 2 ] || usage; path=$2; shift 2 ;;
+                --sub) [ $# -ge 2 ] || usage; sub=$2; shift 2 ;;
+                --mount-options) [ $# -ge 2 ] || usage; options=$2; shift 2 ;;
+                --upload) [ $# -ge 2 ] || usage; upload=$2; shift 2 ;;
+                --download) [ $# -ge 2 ] || usage; download=$2; shift 2 ;;
+                *) usage ;;
+            esac
+        done
+        [ -n "$server" ] && [ -n "$path" ] || usage
+        valid_server "$server" || die "invalid NFS server"
+        valid_path "$path" || die "invalid exported path (must start with /)"
+        case $sub in
+            *..*) die "the sub path must not contain '..'" ;;
+            /*) die "the sub path must be relative" ;;
+        esac
+        command -v mount.nfs >/dev/null 2>&1 || die "mount.nfs is not installed (nfs-common)"
+        tmpdir=$(mktemp -d)
+        cleanup() {
+            umount "$tmpdir" 2>/dev/null || true
+            rmdir "$tmpdir" 2>/dev/null || true
+        }
+        trap cleanup EXIT INT TERM
+        mount -t nfs -o "$options" "${server}:${path}" "$tmpdir" \
+            || die "could not mount ${server}:${path}"
+        directory=$tmpdir
+        [ -n "$sub" ] && directory="$tmpdir/$sub"
+        [ -d "$directory" ] || die "no such directory on the export: ${sub:-/}"
+        log "listing ${server}:${path}${sub:+/$sub}"
+        ls -la "$directory"
+        if [ -n "$upload" ]; then
+            [ -f "$upload" ] || die "no such file: $upload"
+            cp "$upload" "$directory/" || die "could not upload $upload"
+            log "uploaded $(basename "$upload")"
+        fi
+        if [ -n "$download" ]; then
+            [ -f "$directory/$download" ] || die "no such file on the export: $download"
+            cp "$directory/$download" . || die "could not download $download"
+            log "downloaded $download"
+        fi
+        ;;
+    -h|--help|help) usage ;;
+    *) usage ;;
+esac

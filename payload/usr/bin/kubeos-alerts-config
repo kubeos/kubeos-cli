@@ -1,0 +1,225 @@
+#!/usr/bin/python3
+"""KubeOS: show, set and test the notification settings from the CLI.
+
+WHEN   on the node, as root:
+           kubeos-alerts-config show
+           kubeos-alerts-config set --email admin@example.com \
+               --smtp-host mail.example.com --smtp-port 587 \
+               --smtp-user alerts@example.com --smtp-from kubeos@example.com \
+               --smtp-tls starttls [--smtp-password ...]
+           kubeos-alerts-config test
+WHY    the dashboard's Notifications page edits the administrator address and the
+       SMTP relay; kubeos-alerts only reads them to send alerts. A CLI-only
+       operator had no way to configure notifications. This command writes the
+       same files the page writes and sends the same test message.
+SAFE   show is read-only. set writes /etc/kubeos/admin-email, /etc/kubeos/smtp.conf
+       and /etc/msmtprc (0600); test sends one message to the saved address.
+"""
+import argparse
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import time
+
+ADMIN_EMAIL_FILE = "/etc/kubeos/admin-email"
+SMTP_CONF_FILE = "/etc/kubeos/smtp.conf"
+MSMTPRC = "/etc/msmtprc"
+EMAIL_RE = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+
+
+def log(message):
+    print(f"kubeos-alerts-config: {message}")
+
+
+def die(message):
+    print(f"kubeos-alerts-config: ERROR: {message}", file=sys.stderr)
+    sys.exit(1)
+
+
+def read_kv(path):
+    data = {}
+    try:
+        with open(path, encoding="utf-8") as handle:
+            for line in handle:
+                line = line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, value = line.split("=", 1)
+                data[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return data
+
+
+def read_email():
+    try:
+        with open(ADMIN_EMAIL_FILE, encoding="utf-8") as handle:
+            return handle.read().strip()
+    except OSError:
+        return ""
+
+
+def write_msmtprc(values):
+    host = values.get("host") or ""
+    if not host:
+        return
+    tls = values.get("tls") or "starttls"
+    lines = [
+        "# written by kubeos-alerts-config. Do not edit by hand: the command",
+        "# rewrites this file whenever the settings are saved.",
+        "defaults",
+        "auth %s" % ("on" if values.get("user") else "off"),
+        "tls %s" % ("off" if tls == "none" else "on"),
+    ]
+    if tls == "starttls":
+        lines.append("tls_starttls on")
+    elif tls == "tls":
+        lines.append("tls_starttls off")
+    if tls != "none":
+        lines.append("tls_trust_file /etc/ssl/certs/ca-certificates.crt")
+    lines += [
+        "",
+        "account kubeos",
+        "host %s" % host,
+        "port %s" % (values.get("port") or "587"),
+        "from %s" % (values.get("from") or "kubeos@" + host),
+    ]
+    if values.get("user"):
+        lines.append("user %s" % values["user"])
+    if values.get("password"):
+        lines.append("password %s" % values["password"])
+    lines += ["", "account default : kubeos", ""]
+    with open(MSMTPRC, "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines))
+    os.chmod(MSMTPRC, 0o600)
+
+
+def show():
+    email = read_email()
+    smtp = read_kv(SMTP_CONF_FILE)
+    print(f"admin email: {email or '(not set)'}")
+    print(f"SMTP host:   {smtp.get('host') or '(not set)'}")
+    print(f"SMTP port:   {smtp.get('port', '587')}")
+    print(f"SMTP user:   {smtp.get('user') or '(not set)'}")
+    print(f"SMTP from:   {smtp.get('from') or '(not set)'}")
+    print(f"SMTP TLS:    {smtp.get('tls', 'starttls')}")
+    print(f"SMTP password: {'set' if smtp.get('password') else 'not set'}")
+    print(f"msmtp:       {'installed' if shutil.which('msmtp') else 'not installed'}")
+
+
+def set_settings(args):
+    current = read_kv(SMTP_CONF_FILE)
+    email = read_email()
+    changed = False
+
+    if args.email is not None:
+        email = args.email.strip()
+        if email and not EMAIL_RE.match(email):
+            die("that does not look like an email address")
+        os.makedirs(os.path.dirname(ADMIN_EMAIL_FILE), exist_ok=True)
+        with open(ADMIN_EMAIL_FILE, "w", encoding="utf-8") as handle:
+            handle.write(email + "\n")
+        os.chmod(ADMIN_EMAIL_FILE, 0o644)
+        changed = True
+
+    host = args.smtp_host if args.smtp_host is not None else current.get("host", "")
+    port = args.smtp_port if args.smtp_port is not None else current.get("port", "587")
+    user = args.smtp_user if args.smtp_user is not None else current.get("user", "")
+    sender = args.smtp_from if args.smtp_from is not None else current.get("from", "")
+    tls = args.smtp_tls if args.smtp_tls is not None else current.get("tls", "starttls")
+    if args.smtp_password is not None:
+        password = args.smtp_password
+    else:
+        password = current.get("password", "")
+
+    if port and not port.isdigit():
+        die("the SMTP port must be a number")
+    if tls not in ("starttls", "tls", "none"):
+        die("TLS must be starttls, tls or none")
+    if host and not EMAIL_RE.match(sender or ""):
+        sender = user if EMAIL_RE.match(user or "") else "kubeos@" + host
+
+    values = {"host": host, "port": port or "587", "user": user,
+              "from": sender, "tls": tls}
+    if password:
+        values["password"] = password
+    if args.smtp_host is not None or args.smtp_port is not None or \
+            args.smtp_user is not None or args.smtp_from is not None or \
+            args.smtp_tls is not None or args.smtp_password is not None:
+        os.makedirs(os.path.dirname(SMTP_CONF_FILE), exist_ok=True)
+        with open(SMTP_CONF_FILE, "w", encoding="utf-8") as handle:
+            for key in ("host", "port", "user", "from", "tls", "password"):
+                if values.get(key):
+                    handle.write("%s=%s\n" % (key, values[key]))
+        os.chmod(SMTP_CONF_FILE, 0o600)
+        write_msmtprc(values)
+        changed = True
+
+    if not changed:
+        die("nothing to set (use --email or one of the --smtp-* flags)")
+    log("settings saved")
+
+
+def test_message():
+    email = read_email()
+    if not email:
+        die("no administrator address is saved yet")
+    smtp = read_kv(SMTP_CONF_FILE)
+    if not smtp.get("host"):
+        die("no SMTP server is configured, so nothing can be delivered")
+    msmtp = shutil.which("msmtp")
+    if not msmtp:
+        die("msmtp is not installed on this node")
+    host = socket.gethostname()
+    message = (
+        "From: %s\n"
+        "To: %s\n"
+        "Subject: KubeOS test notification\n"
+        "Date: %s\n"
+        "\n"
+        "This is a test message from %s.\n"
+        "If you can read it, this node can deliver alerts to this address.\n"
+        % (smtp.get("from") or "kubeos@" + host, email,
+           time.strftime("%a, %d %b %Y %H:%M:%S %z"), host)
+    )
+    try:
+        proc = subprocess.run([msmtp, "-a", "kubeos", "--", email],
+                              input=message, text=True, capture_output=True,
+                              timeout=60)
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        die("could not run msmtp: %s" % exc)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or "").strip()[:400]
+        die("the SMTP server refused the message: %s" % detail)
+    log("test message sent to %s" % email)
+
+
+def main():
+    if os.geteuid() != 0:
+        die("run this as root")
+    parser = argparse.ArgumentParser(prog="kubeos-alerts-config")
+    sub = parser.add_subparsers(dest="command", required=True)
+    sub.add_parser("show", help="print the current settings")
+    setter = sub.add_parser("set", help="save the administrator address and SMTP relay")
+    setter.add_argument("--email")
+    setter.add_argument("--smtp-host")
+    setter.add_argument("--smtp-port")
+    setter.add_argument("--smtp-user")
+    setter.add_argument("--smtp-from")
+    setter.add_argument("--smtp-tls", choices=("starttls", "tls", "none"))
+    setter.add_argument("--smtp-password")
+    sub.add_parser("test", help="send a test message to the saved address")
+    args = parser.parse_args()
+    if args.command == "show":
+        show()
+    elif args.command == "set":
+        set_settings(args)
+    else:
+        test_message()
+
+
+if __name__ == "__main__":
+    main()

@@ -6,3 +6,4 @@ debian/kubeos-cli/
 *.deb
 *.buildinfo
 *.changes
+__pycache__/
