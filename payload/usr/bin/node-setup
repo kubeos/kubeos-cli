@@ -52,7 +52,6 @@ PROXY_CONF=/etc/kubernetes/kube-proxy.conf
 PROXY_CONFIG=/var/lib/kube-proxy/config.conf
 KUBELET_CONFIG=/var/lib/kubelet/config.yaml
 KUBELET_FLAGS=/var/lib/kubelet/kubeadm-flags.env
-FLANNEL_KUBECONFIG=/etc/kubernetes/flannel.conf
 COREDNS_KUBECONFIG=/etc/kubernetes/coredns.conf
 METRICS_KUBECONFIG=/etc/kubernetes/metrics-server.conf
 STORAGE_KUBECONFIG=/etc/kubernetes/storage-provisioner.conf
@@ -67,8 +66,8 @@ DNS_HOST_PART=10
 WAIT=120            # seconds to wait for one component to come up
 PROXY_WAIT=180      # kube-proxy writes iptables rules; give it longer
 
-# Tried in order when the setting is "auto". 10.244.0.0/16 is what k3s, Talos and
-# flannel use, so it is the least likely to collide with a home or office LAN.
+# Tried in order when the setting is "auto". 10.244.0.0/16 is what k3s and Talos
+# use, so it is the least likely to collide with a home or office LAN.
 POD_CANDIDATES="10.244.0.0/16 10.245.0.0/16 10.246.0.0/16 10.247.0.0/16 10.248.0.0/16 10.249.0.0/16 10.250.0.0/16 10.251.0.0/16"
 SERVICE_CANDIDATES="10.96.0.0/12 10.112.0.0/12 10.128.0.0/12"
 
@@ -145,7 +144,7 @@ die() {
 }
 
 # node_ip: the address this node talks to the rest of the world from. Same value the
-# kubelet will advertise and that etcd/flannel/CoreDNS bind to, so it is decided once.
+# kubelet will advertise and that etcd/CoreDNS bind to, so it is decided once.
 node_ip() {
     # The installer records the address the user chose for the INSTALLED system in
     # /etc/kubeos/node-ip. Inside the installer's chroot the kernel reports the LIVE
@@ -220,7 +219,7 @@ write_state() {
     {
         echo "# Written by node-setup at first boot: the addresses this"
         echo "# node was built with. Read by etcd/kube-apiserver/"
-        echo "# kube-controller-manager/flanneld through EnvironmentFile=."
+        echo "# kube-controller-manager through EnvironmentFile=."
         echo "POD_CIDR=$POD_CIDR"
         echo "SERVICE_CIDR=$SERVICE_CIDR"
         echo "NODE_IP=$NODE_IP"
@@ -383,14 +382,14 @@ if [ -f "$PKI/ca.crt" ] && ! pki_is_ours; then
         || die "could not pin the kube-proxy kubeconfig to $NODE_IP"
 fi
 
-# --- client identities for the two host services ----------------------------
-# flanneld and CoreDNS need to talk to the API. They get their own certificates,
-# signed by this node's CA, with a CN that the RBAC manifest binds to a narrow
-# ClusterRole - never admin.conf, which is cluster-admin.
+# --- client identity for the host DNS service -------------------------------
+# CoreDNS needs to talk to the API. It gets its own certificate, signed by this
+# node's CA, with a CN that the RBAC manifest binds to a narrow ClusterRole -
+# never admin.conf, which is cluster-admin.
 install -d -m 0755 /etc/kubernetes/pki/kubeos
 mint_client_cert() {
     _name="$1"
-    command -v openssl >/dev/null 2>&1 || die "openssl is missing; it signs the flannel/CoreDNS client certificates"
+    command -v openssl >/dev/null 2>&1 || die "openssl is missing; it signs the CoreDNS client certificate"
     _crt="$PKI/kubeos/${_name}.crt"
     _key="$PKI/kubeos/${_name}.key"
     if [ -f "$_crt" ] && [ -f "$_key" ]; then
@@ -464,9 +463,7 @@ EOF
     chmod 0600 "$_dest"
 }
 
-mint_client_cert flannel
 mint_client_cert coredns
-write_client_kubeconfig "$FLANNEL_KUBECONFIG" flannel
 write_client_kubeconfig "$COREDNS_KUBECONFIG" coredns
 
 # --- metrics-server: a client identity AND a serving certificate (D5) --------
@@ -732,11 +729,11 @@ fi
 rm -f "$JOIN_RBAC"
 log "join command for another node: kubeadm token create --print-join-command"
 
-# --- the Node object first: flannel cannot allocate a subnet without it -------
+# --- the Node object first: the podCIDR comes from it ------------------------
 # kubelet registers the node (as NotReady, there is no CNI yet); the
-# controller-manager then stamps node.spec.podCIDR; only then can flanneld read its
-# slice. Starting flanneld before this point makes it retry against an empty API.
-install -d -m 0755 /etc/cni/net.d /opt/cni/bin /run/flannel
+# controller-manager then stamps node.spec.podCIDR, and the CNI config below is
+# written from that range.
+install -d -m 0755 /etc/cni/net.d /opt/cni/bin
 start_unit kubelet.service 'kubectl get nodes --no-headers 2>/dev/null | grep -q .'
 log "node $THIS_HOST registered with the API"
 
