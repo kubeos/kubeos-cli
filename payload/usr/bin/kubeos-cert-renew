@@ -216,10 +216,8 @@ if ! wait_api; then
 fi
 
 # --- 3. the dashboard's own leaf, re-signed by the same cluster CA -----------
-installer=""
-for candidate in /usr/share/kubeos/dashboard/install.sh /root/kubeos-dashboard-*/install.sh; do
-    [ -x "$candidate" ] && { installer=$candidate; break; }
-done
+installer=/usr/share/kubeos/dashboard/install.sh
+[ -x "$installer" ] || installer=""
 if [ -n "$installer" ]; then
     if "$installer" --kubeconfig /etc/kubeos-dashboard/kubeconfig --no-start >/dev/null 2>&1; then
         systemctl restart kubeos-dashboard kubeos-dashboard-auth kubeos-console >/dev/null 2>&1 || true
