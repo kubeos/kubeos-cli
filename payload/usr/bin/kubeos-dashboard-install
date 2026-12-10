@@ -25,7 +25,6 @@ warn() { printf 'kubeos-dashboard-install: WARNING: %s\n' "$*" >&2; }
 
 STATE_DIR=/var/lib/kubeos
 PAYLOAD_DIR=/usr/share/kubeos/dashboard
-RELEASE_HOME=/root
 ADMIN_CONF=/etc/kubernetes/admin.conf
 # A worker has no admin.conf but DOES have the cluster identity its dashboard already uses;
 # that is enough to redeploy the release, and without it an upgraded kubeos-dashboard on a
@@ -109,8 +108,9 @@ else
     warn "no $PAYLOAD_DIR/SHA256 - installing unverified"
 fi
 
-# Unpack where the installer expects to live, and keep a copy under /root: kubeos-node-standalone
-# rebuilds a node from /root/kubeos-dashboard-<version>/install.sh, so its absence is a real loss.
+# Unpack where the installer expects to live. Older releases also kept a copy under /root for
+# kubeos-node-standalone; that was a duplicate of this directory and is removed below (user
+# decision 2026-12-10: nothing of ours belongs in /root).
 log "unpacking $RELEASE"
 WORK=$(mktemp -d)
 trap 'rm -rf "$WORK"' EXIT INT TERM
@@ -132,10 +132,11 @@ if [ -d "$WORK/$RELEASE/share/plugins" ]; then
         rm -rf "$old"
     done
 fi
-if [ -d "$RELEASE_HOME" ] && [ ! -d "$RELEASE_HOME/$RELEASE" ]; then
-    cp -a "$WORK/$RELEASE" "$RELEASE_HOME/"
-    log "kept a copy at $RELEASE_HOME/$RELEASE (the standalone rebuild uses it)"
-fi
+for old in /root/kubeos-dashboard-*/; do
+    [ -d "$old" ] || continue
+    log "removing the old /root copy $old (the payload lives in $PAYLOAD_DIR)"
+    rm -rf "$old"
+done
 
 # The installer does the work that needs judgement: it adopts the cluster CA (one CA per cluster,
 # never overwrite), issues this node's certificate, creates/keeps the console token, writes the

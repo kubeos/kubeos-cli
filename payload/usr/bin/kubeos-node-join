@@ -166,12 +166,9 @@ adopt_dashboard() {
     # every leaf still claims the same issuer name, so the only symptom is a browser warning on
     # this node after the user was told to import the CA once (measured 2026-11-13: kubeos3 and
     # kubeos4 served 8A:8B... and 84:72... while the cluster publishes BF:45...). The image path
-    # is what the ISO will ship; until then a node keeps its unpacked release under /root (the
-    # standalone rebuild needs it anyway), so both are tried.
-    installer=""
-    for candidate in /usr/share/kubeos/dashboard/install.sh /root/kubeos-dashboard-*/install.sh; do
-        [ -x "$candidate" ] && { installer=$candidate; break; }
-    done
+    # is what the ISO ships.
+    installer=/usr/share/kubeos/dashboard/install.sh
+    [ -x "$installer" ] || installer=""
     installed=0
     if [ -n "$installer" ]; then
         log "re-pointing this node's dashboard with $installer"

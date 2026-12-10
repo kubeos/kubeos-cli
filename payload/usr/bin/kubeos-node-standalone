@@ -40,9 +40,8 @@ DASHBOARD_KUBECONFIG=$DASHBOARD_CONF/kubeconfig
 SETUP_UNIT=node-setup.service
 SETUP_TIMEOUT=900
 DASHBOARD_UNITS="kubeos-dashboard kubeos-dashboard-auth kubeos-console"
-# Where a dashboard installer may live, most official first.
-INSTALL_SH_CANDIDATES="/usr/share/kubeos/dashboard/install.sh
-/root/kubeos-dashboard-0.1.0-linux-amd64/install.sh"
+# Where the dashboard installer lives (the deb unpacks the release here).
+INSTALL_SH_CANDIDATES="/usr/share/kubeos/dashboard/install.sh"
 
 [ "$(id -u)" -eq 0 ] || die "run this as root"
 HOST=$(cat /etc/hostname 2>/dev/null || hostname)
