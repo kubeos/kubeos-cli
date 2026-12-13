@@ -1,3 +1,12 @@
+kubeos-cli (1.0.0-43) trixie; urgency=medium
+
+  * kubeos-disks-create speaks the LVMVolumeGroup / LVMThinPool CRDs: it creates the
+    same objects the dashboard's Disks page creates and waits for the
+    kubeos-lvm-controller's status. --direct keeps the old LVM commands for the
+    recovery case.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 14 Dec 2026 03:15:00 +0530
+
 kubeos-cli (1.0.0-42) trixie; urgency=medium
 
   * kubeos-nfs now speaks the NFSExport CRD instead of creating PV/PVC by hand.
