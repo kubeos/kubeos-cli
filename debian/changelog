@@ -1,3 +1,14 @@
+kubeos-cli (1.0.0-42) trixie; urgency=medium
+
+  * kubeos-nfs now speaks the NFSExport CRD instead of creating PV/PVC by hand.
+    `attach` creates one NFSExport object and the kubeos-nfs-controller (shipped
+    with kubeos-dashboard) mounts the export, creates the StorageClass/PV/PVC and
+    writes the status; `list` lists the NFSExport objects with phase/PV/claim.
+    This is the same object the dashboard writes, so the CLI and the dashboard
+    can no longer drift. `browse` keeps its direct mount as the recovery path.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 13 Dec 2026 20:45:00 +0530
+
 kubeos-cli (1.0.0-41) trixie; urgency=medium
 
   * Remove the flannel leftovers. flanneld is no longer shipped (kubeos-network
