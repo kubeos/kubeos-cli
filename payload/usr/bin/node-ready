@@ -5,12 +5,15 @@
 #        node-setup.service (part 1 builds the services, part 2 checks them).
 # WHY    Part 1 starts the host services; this part answers one question only - is
 #        the node actually usable - and writes the marker that makes the unit
-#        skip itself on later boots. It applies NOTHING any more: the RBAC and the
+#        skip itself on later boots. It writes exactly one thing to the cluster, this
+#        node's role label (step 3b), because nothing else ever did and both the CLI
+#        and the dashboard read it. Everything else is a check: the RBAC and the
 #        kube-dns Service/EndpointSlice are part of part 1, and Calico,
 #        metrics-server and local-path-provisioner are no longer applied at all,
 #        because they were Pods and the whole point of the migration is that a
 #        fresh node has no base Pods (docs/NATIVE-CONTROL-PLANE.md).
-# SAFE   Idempotent and read-only apart from the disk-report timer and the marker.
+# SAFE   Idempotent and read-only apart from the disk-report timer, the role label and
+#        the marker.
 #        The checks exit non-zero so the unit retries: a node whose control plane
 #        half-started is worse than one that visibly failed.
 set -eu
@@ -77,6 +80,25 @@ done
 
 # 3. The node must be registered and Ready - that is the proof the CNI works.
 wait_for "node Ready" sh -c 'kubectl get nodes --no-headers 2>/dev/null | grep -qw Ready'
+
+# 3b. Write this node's ROLE down. Kubernetes has no "control plane" node type: a node
+#     is a control plane only because etcd, the apiserver, the controller-manager and
+#     the scheduler run on it - which is exactly what part 1 started on this machine.
+#     Nothing ever wrote that fact onto the node object, so `kubectl get nodes` printed
+#     ROLES <none> and the dashboard's Roles column was empty on every KubeOS node
+#     (measured 2026-12-14 on 192.168.122.5: no node-role.kubernetes.io/* label at all).
+#     The CLI and the dashboard both read this label and nothing else; it changes
+#     nothing about what runs here. The worker label is deleted in case this node object
+#     already carried one (a re-install over a node that had been a worker): `-` after a
+#     key removes it, and removing a label that is not there is a no-op (verified).
+#     Warn-only: a missing label is cosmetic and must never fail first boot.
+if kubectl label node "$(hostname)" \
+        node-role.kubernetes.io/control-plane="" \
+        node-role.kubernetes.io/worker- --overwrite >/dev/null 2>&1; then
+    log "role: this node is labelled node-role.kubernetes.io/control-plane"
+else
+    log "WARNING: could not label this node as the control plane; 'kubectl get nodes' will show ROLES <none>"
+fi
 
 # 4. Nothing base may be scheduled: with the control plane, CNI, DNS and the
 #    kube-proxy all being host services, a fresh node has no Pods at all. This is a
