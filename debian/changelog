@@ -1,3 +1,18 @@
+kubeos-cli (1.0.0-48) trixie; urgency=medium
+
+  * Never reuse a join handover from a previous join. /run/kubeos-join-dashboard.conf
+    survives a re-join, and fetch_join_handover returned early when it existed -
+    but its token expires after 60 minutes, so the stale-Node-record deletion
+    could not authenticate, was skipped silently, and kubeadm then refused with
+    "a Node with name <name> and status Ready already exists in the cluster"
+    (measured on 192.168.122.6 on 2026-12-14). The handover is now removed at the
+    start of every join, so the fetch always runs fresh; the KOSJOIN1 decoder
+    still writes its own one. The deletion also distinguishes "no stale record"
+    (NotFound) from "cannot read the cluster" and warns with the exact command
+    to run on the control plane.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 23:50:00 +0530
+
 kubeos-cli (1.0.0-47) trixie; urgency=medium
 
   * Join Cluster, part 2: the join token is the plain `kubeadm join` command.
