@@ -127,6 +127,12 @@ PROXY_CRB=kubeos:kube-proxy
 [ $# -eq 1 ] || die "usage: $0 '<join string from the dashboard, or a kubeadm join command>'"
 BUNDLE=$1
 status preparing "reading the join command"
+# A handover left by a PREVIOUS join is stale - its token expires after 60 minutes - and
+# reusing it made a re-join skip the fetch and then fail to delete this machine's old Node
+# record (measured on 192.168.122.6 on 2026-12-14: "a Node with name shaik2 ... already
+# exists"). Every join starts from a clean handover; the KOSJOIN1 decoder below writes its
+# own one.
+rm -f "$JOIN_DASHBOARD_CONF"
 
 # ---- decode the join string ------------------------------------------------
 # Two accepted forms, because the dashboard prints the first and an operator following the
@@ -590,11 +596,17 @@ if ! fetch_join_handover; then
 fi
 THIS_NODE=$(hostname)
 if [ -s "$JOIN_DASHBOARD_CONF" ]; then
-    if kubectl --kubeconfig="$JOIN_DASHBOARD_CONF" get node "$THIS_NODE" >/dev/null 2>&1; then
+    if node_probe=$(kubectl --kubeconfig="$JOIN_DASHBOARD_CONF" get node "$THIS_NODE" 2>&1); then
         log "the cluster still has a node record named $THIS_NODE - deleting it before joining"
         # Not a fatal error: the join below reports the real reason if the record survives.
         kubectl --kubeconfig="$JOIN_DASHBOARD_CONF" delete node "$THIS_NODE" --ignore-not-found ||
             log "WARNING: could not delete the old $THIS_NODE node record - the join may refuse"
+    elif printf '%s' "$node_probe" | grep -q "NotFound"; then
+        : # no stale record, nothing to do
+    else
+        log "WARNING: could not read the cluster with the dashboard handover, so a stale"
+        log "         $THIS_NODE record cannot be removed. If kubeadm join refuses, delete it on"
+        log "         the control plane: kubectl delete node $THIS_NODE"
     fi
 fi
 
