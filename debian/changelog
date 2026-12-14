@@ -1,3 +1,23 @@
+kubeos-cli (1.0.0-46) trixie; urgency=medium
+
+  * Write the node's ROLE onto its node object, so `kubectl get nodes` and the
+    dashboard's Nodes page show control-plane / worker instead of nothing.
+    Kubernetes has no worker/control-plane node type; the only thing that makes
+    the role visible is the node-role.kubernetes.io/* label, and nothing ever
+    wrote it (measured 2026-12-14 on 192.168.122.5: ROLES <none>, no node-role
+    label at all). node-ready labels the control plane after the node is Ready,
+    kubeos-node-join labels a joined node as a worker (removing control-plane and
+    master in the same call so a node can never show both), and the new
+    kubeos-node-role helper - run by this package's postinst - labels a node that
+    was installed before these fixes, so an upgrade repairs an existing cluster
+    without a reboot. The helper takes the node name from the kubelet's own
+    client certificate (CN system:node:<name>) instead of `hostname`, because a
+    machine renamed after its kubelet started keeps the old node object: measured
+    on 192.168.122.6 (hostname shaik2, node object shaik), where labelling by
+    hostname answered NotFound and the role stayed empty.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 14 Dec 2026 21:10:00 +0530
+
 kubeos-cli (1.0.0-45) trixie; urgency=medium
 
   * Also start the NFS/LVM controllers on the "already installed" early-exit
