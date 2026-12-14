@@ -17,6 +17,9 @@
 #        It also gives the worker a kube-proxy identity (step 4b): `kubeadm join` writes the
 #        component config but never the kubeconfig, so without it the unit is silently skipped
 #        and Service addresses do not work on that node at all (measured 2026-11-13).
+#        And it writes this node's ROLE down (step 5): Kubernetes has no "worker" node type,
+#        so without the label `kubectl get nodes` prints ROLES <none> and the dashboard's Roles
+#        column is empty - on every node, control plane included (measured 2026-12-14).
 #
 # SAFE   refuses to run on a control plane that still has other nodes depending on it; it
 #        never touches the export or the storage; steps are ordered so a failure leaves the
@@ -657,6 +660,45 @@ YAML
     fi
 }
 
+# ---- 4c. write this node's ROLE down --------------------------------------
+# Kubernetes has no "worker" node type: a node is a worker because it runs only containerd,
+# kubelet and kube-proxy - which is exactly what this script just made this machine. Nothing
+# ever wrote that fact onto the node object, so `kubectl get nodes` printed ROLES <none> for
+# every joined node and the dashboard's Roles column was empty (measured 2026-12-14: no
+# node-role.kubernetes.io/* label on any KubeOS node). The control plane labels itself in
+# node-ready; this is the other half, and both the CLI and the dashboard read only this label.
+#
+# THE CONTROL-PLANE/MASTER LABELS ARE REMOVED, not merely left alone. A node that was a
+# standalone control plane before it joined carries them on the node object of the cluster it
+# is leaving - but a re-join, or a node object that already exists in the target cluster, can
+# carry them HERE, and a node showing both control-plane and worker is exactly the confusion
+# this fixes. `-` after a key deletes it, and deleting a label that is not there is a no-op
+# (verified on 192.168.122.5: exit 0, only a "not found" notice on stderr).
+#
+# WHICH IDENTITY: the handover kubeconfig the join string carried is the only cluster-admin
+# credential this machine holds at this point - its own dashboard still points at the cluster
+# `kubeadm reset` just deleted. A plain `kubeadm join ...` string carries none, so that case
+# warns and leaves the label to the operator.
+# Warn-only: a missing label is cosmetic and must never fail a join that worked.
+label_worker() {
+    if [ ! -s "$JOIN_DASHBOARD_CONF" ]; then
+        log "WARNING: this join string carried no dashboard kubeconfig, so this node cannot be"
+        log "         labelled as a worker. On the control plane run:"
+        log "         kubectl label node $(hostname) node-role.kubernetes.io/worker=\"\" --overwrite"
+        return 0
+    fi
+    if kubectl --kubeconfig="$JOIN_DASHBOARD_CONF" label node "$(hostname)" \
+            node-role.kubernetes.io/worker="" \
+            node-role.kubernetes.io/control-plane- \
+            node-role.kubernetes.io/master- --overwrite >/dev/null 2>&1; then
+        log "role: this node is labelled node-role.kubernetes.io/worker"
+    else
+        log "WARNING: could not label this node as a worker; 'kubectl get nodes' will show ROLES <none>"
+        log "         On the control plane run: kubectl label node $(hostname) node-role.kubernetes.io/worker=\"\" --overwrite"
+    fi
+    return 0
+}
+
 # ---- 5. it has to be Ready, not merely joined -----------------------------
 log "waiting for this node to become Ready"
 i=1
@@ -665,6 +707,9 @@ while [ "$i" -le $((NODE_READY_TIMEOUT / 3)) ]; do
         -o jsonpath='{range .status.conditions[?(@.type=="Ready")]}{.status}{end}' 2>/dev/null || true)
     if [ "$ready" = "True" ]; then
         log "$(hostname) is Ready and a worker of the cluster"
+        # The role goes on BEFORE the kube-proxy and dashboard work: those are best effort,
+        # and a join that fails after this point must still leave a correctly labelled node.
+        label_worker
         install_kube_proxy
         adopt_dashboard
         exit 0
