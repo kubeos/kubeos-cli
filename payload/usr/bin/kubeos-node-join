@@ -179,6 +179,14 @@ adopt_dashboard() {
             log "the image's installer failed; falling back to copying the kubeconfig"
         fi
     fi
+    # The LVM controller ships in the dashboard release and install.sh enables it, but we pass
+    # --no-start (this script owns the start order), so nothing starts it: on a joined worker the
+    # Disks page would write LVMVolumeGroup objects that never reconcile (found 2026-12-14 on
+    # kubeos2). The NFS controller is control-plane only, so a worker correctly skips it.
+    if [ "$installed" -eq 1 ]; then
+        systemctl restart kubeos-lvm-controller >/dev/null 2>&1 ||
+            log "WARNING: could not start kubeos-lvm-controller - the Disks page will not reconcile"
+    fi
     # Only copy the join string's kubeconfig when install.sh did NOT install one. The installer
     # exchanges the join string's short-lived token for a long-lived token for this node (see
     # install.sh "durable dashboard identity"), so its kubeconfig is deliberately DIFFERENT from

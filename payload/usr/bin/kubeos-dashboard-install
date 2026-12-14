@@ -34,6 +34,14 @@ DASHBOARD_PORT=30443
 CONSOLE_PORT=30444
 FIRST_UNIT=kubeos-dashboard
 UNITS="kubeos-dashboard kubeos-dashboard-auth kubeos-console"
+# The NFS/LVM controllers ship in the dashboard release but are NOT part of the dashboard
+# service: install.sh starts them only when it is allowed to start services, and this script
+# passes --no-start (it starts the units itself, then waits for the login page). install.sh
+# does enable them, so without the start below they sit "enabled / inactive (dead)" until the
+# next reboot and the Disks and NFS pages write objects that nothing reconciles - measured on
+# both test nodes on 2026-12-14, where the Disks page showed Pending for ever.
+LVM_CONTROLLER=kubeos-lvm-controller
+NFS_CONTROLLER=kubeos-nfs-controller
 WAIT_SECONDS=60
 
 [ "$(id -u)" -eq 0 ] || { warn "run this as root"; exit 1; }
@@ -153,6 +161,13 @@ fi
 systemctl enable $UNITS >/dev/null 2>&1 || warn "could not enable $UNITS"
 # shellcheck disable=SC2086
 systemctl restart $UNITS >/dev/null 2>&1 || warn "could not restart $UNITS"
+
+# The controllers are not part of $UNITS on purpose: the LVM one runs on every node, the NFS
+# one is control-plane only (its unit carries ConditionPathExists=/etc/kubernetes/admin.conf),
+# so a worker skipping the NFS controller is normal and must not be a warning.
+systemctl restart "$LVM_CONTROLLER" >/dev/null 2>&1 ||
+    warn "could not start $LVM_CONTROLLER - the Disks page will not reconcile until it runs"
+systemctl restart "$NFS_CONTROLLER" >/dev/null 2>&1 || true
 
 # Wait for the login page, because "installed" is not the same as "serving".
 i=1

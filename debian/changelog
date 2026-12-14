@@ -1,3 +1,19 @@
+kubeos-cli (1.0.0-44) trixie; urgency=medium
+
+  * Start the dashboard's NFS/LVM controllers after installing the dashboard.
+    kubeos-dashboard-install runs install.sh with --no-start and then restarts
+    only kubeos-dashboard, -auth and -console, so the two controllers that ship
+    in the dashboard release were enabled but never started: they stayed
+    "enabled / inactive (dead)" until the next reboot, and the Disks and NFS
+    pages wrote LVMVolumeGroup / NFSExport objects that nothing reconciled
+    (measured on both test nodes, 2026-12-14). The wrapper now starts
+    kubeos-lvm-controller (every node) and kubeos-nfs-controller (control plane
+    only, its unit's ConditionPathExists makes a worker skip it), and
+    kubeos-node-join starts the LVM controller on a joined worker for the same
+    reason.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 12:20:00 +0530
+
 kubeos-cli (1.0.0-43) trixie; urgency=medium
 
   * kubeos-disks-create speaks the LVMVolumeGroup / LVMThinPool CRDs: it creates the
