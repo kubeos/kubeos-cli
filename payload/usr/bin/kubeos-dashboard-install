@@ -84,6 +84,30 @@ if [ ! -s "$TARBALL" ]; then
     exit 0
 fi
 
+# The NFS/LVM controllers ship in the dashboard release but are NOT part of the dashboard
+# service: install.sh starts them only when it is allowed to start services, and this script
+# passes --no-start (it starts the units itself, then waits for the login page). install.sh
+# does enable them, so without the start below they sit "enabled / inactive (dead)" until the
+# next reboot and the Disks and NFS pages write objects that nothing reconciles - measured on
+# both test nodes on 2026-12-14, where the Disks page showed Pending for ever.
+#
+# Called from BOTH paths on purpose: a node that upgrades only kubeos-cli never reaches the
+# install path (the dashboard is already serving), and that is exactly the node whose
+# controllers were never started. `restart` is for the install path, where the controller
+# code on disk has just been replaced; the early-exit path only starts what is not running.
+start_controllers() { # start_controllers <restart|start>
+    mode=$1
+    for unit in "$LVM_CONTROLLER" "$NFS_CONTROLLER"; do
+        if [ "$mode" = restart ] || ! systemctl is-active --quiet "$unit"; then
+            systemctl restart "$unit" >/dev/null 2>&1 || true
+        fi
+    done
+    # Only the LVM controller is expected on every node; the NFS one is control-plane only
+    # (ConditionPathExists=/etc/kubernetes/admin.conf), so a worker skipping it is normal.
+    systemctl is-active --quiet "$LVM_CONTROLLER" ||
+        warn "could not start $LVM_CONTROLLER - the Disks page will not reconcile until it runs"
+}
+
 # Already serving? Then this is a re-run on a healthy node: do not restart the dashboard under
 # the user who is looking at it.
 payload_sha=$(sha256sum "$TARBALL" 2>/dev/null | cut -d' ' -f1)
@@ -92,6 +116,7 @@ if [ -x "$PAYLOAD_DIR/install.sh" ] && systemctl is-active --quiet "$FIRST_UNIT"
     wget --no-check-certificate -q -O /dev/null "https://127.0.0.1:$DASHBOARD_PORT/" 2>/dev/null; then
     if [ -n "${payload_sha:-}" ] && [ "$payload_sha" = "$installed_sha" ]; then
         log "the dashboard is already installed and answering on https://<this-node>:$DASHBOARD_PORT/"
+        start_controllers start
         exit 0
     fi
     log "this payload has changed since the installed one - reinstalling the dashboard"
@@ -162,12 +187,9 @@ systemctl enable $UNITS >/dev/null 2>&1 || warn "could not enable $UNITS"
 # shellcheck disable=SC2086
 systemctl restart $UNITS >/dev/null 2>&1 || warn "could not restart $UNITS"
 
-# The controllers are not part of $UNITS on purpose: the LVM one runs on every node, the NFS
-# one is control-plane only (its unit carries ConditionPathExists=/etc/kubernetes/admin.conf),
-# so a worker skipping the NFS controller is normal and must not be a warning.
-systemctl restart "$LVM_CONTROLLER" >/dev/null 2>&1 ||
-    warn "could not start $LVM_CONTROLLER - the Disks page will not reconcile until it runs"
-systemctl restart "$NFS_CONTROLLER" >/dev/null 2>&1 || true
+# The controllers are not part of $UNITS on purpose (see start_controllers above); the payload
+# was just replaced, so restart them rather than only starting the ones that are down.
+start_controllers restart
 
 # Wait for the login page, because "installed" is not the same as "serving".
 i=1

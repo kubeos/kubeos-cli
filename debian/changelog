@@ -1,3 +1,17 @@
+kubeos-cli (1.0.0-45) trixie; urgency=medium
+
+  * Also start the NFS/LVM controllers on the "already installed" early-exit
+    path. 1.0.0-44 started them only after a (re)install, but the wrapper exits
+    early when the dashboard is already serving and its payload is unchanged -
+    which is every node that upgrades only kubeos-cli, and every boot where the
+    dashboard came up first. Measured on 192.168.122.5: after installing
+    1.0.0-44 and running kubeos-dashboard-install, both controllers were still
+    inactive. The early-exit path now starts whatever is not running (it does
+    not restart a healthy one), so an existing node is repaired by the upgrade
+    itself.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 12:30:00 +0530
+
 kubeos-cli (1.0.0-44) trixie; urgency=medium
 
   * Start the dashboard's NFS/LVM controllers after installing the dashboard.
