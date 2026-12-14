@@ -48,8 +48,15 @@ CONTROL_PLANE_EXTRA="kubeos-disks-report.timer"
 # shellcheck disable=SC2086
 CONTROL_PLANE_ONELINE=$(echo $CONTROL_PLANE_UNITS)
 CNI_CONF=/etc/cni/net.d/10-kubeos.conflist
-# Handed over inside the join string (see the decoder above) and adopted at the end.
+# Fetched from the control plane before the join (see fetch_join_handover) and adopted at
+# the end. An OLD `KOSJOIN1.` string still carries it inline, which is why the decoder can
+# write this file too.
 JOIN_DASHBOARD_CONF=/run/kubeos-join-dashboard.conf
+# The cluster CA is not on this machine before the join, so it is fetched from
+# kube-public/cluster-info and verified against the join command's hash; both files are
+# temporary and live on tmpfs.
+JOIN_CA_TMP=/run/kubeos-join-ca.crt
+BOOTSTRAP_CONF=/run/kubeos-join-bootstrap.conf
 DASHBOARD_CONF=/etc/kubeos-dashboard
 DASHBOARD_KUBECONFIG=$DASHBOARD_CONF/kubeconfig
 # kubeos-console is in the list because the Shell button talks to it, and it reads the token
@@ -110,10 +117,55 @@ PY
         JOIN_ENDPOINT=$1
         JOIN_TOKEN=$2
         JOIN_CA_HASH=$3
+        case $JOIN_TOKEN in
+            *.*) JOIN_TOKEN_ID=${JOIN_TOKEN%%.*} ;;
+            *) JOIN_TOKEN_ID="" ;;
+        esac
         ;;
     "kubeadm join "*)
         log "using the given kubeadm join command as-is"
         JOIN_COMMAND=$BUNDLE
+        # The handover ConfigMap is named after the bootstrap token id, so pull the endpoint,
+        # the token and the CA hash out of the command. `kubeadm join <endpoint> --token
+        # <id>.<secret> --discovery-token-ca-cert-hash sha256:<hash>` is the shape the
+        # dashboard prints; a hand-typed command may use --discovery-file or
+        # --tls-bootstrap-token instead, in which case there is no token id and the handover
+        # is simply not fetched.
+        # shellcheck disable=SC2086  # deliberately unquoted: the command is split into words
+        set -- $BUNDLE
+        shift 2                      # "kubeadm" "join"
+        JOIN_ENDPOINT=${1:-}
+        JOIN_ENDPOINT=${JOIN_ENDPOINT#https://}
+        JOIN_ENDPOINT=${JOIN_ENDPOINT#http://}
+        JOIN_TOKEN=""
+        JOIN_CA_HASH=""
+        while [ $# -gt 0 ]; do
+            case $1 in
+                --token)
+                    shift
+                    JOIN_TOKEN=${1:-}
+                    if [ $# -gt 0 ]; then shift; fi
+                    ;;
+                --token=*)
+                    JOIN_TOKEN=${1#--token=}
+                    shift
+                    ;;
+                --discovery-token-ca-cert-hash)
+                    shift
+                    JOIN_CA_HASH=${1:-}
+                    if [ $# -gt 0 ]; then shift; fi
+                    ;;
+                --discovery-token-ca-cert-hash=*)
+                    JOIN_CA_HASH=${1#--discovery-token-ca-cert-hash=}
+                    shift
+                    ;;
+                *) shift ;;
+            esac
+        done
+        case $JOIN_TOKEN in
+            *.*) JOIN_TOKEN_ID=${JOIN_TOKEN%%.*} ;;
+            *) JOIN_TOKEN_ID="" ;;
+        esac
         ;;
     *)
         die "expected 'KOSJOIN1.…' or a 'kubeadm join …' command"
@@ -238,6 +290,93 @@ adopt_dashboard() {
     # shellcheck disable=SC2086  # three unit names, deliberately unquoted
     systemctl try-restart $DASHBOARD_UNITS >/dev/null 2>&1 ||
         log "note: could not restart $DASHBOARD_UNITS (not installed?)"
+    return 0
+}
+
+# ---- 0. the dashboard handover, fetched BEFORE the join --------------------
+# The join token is exactly the `kubeadm join` command and carries no kubeconfig (user
+# decision 2026-12-14). The control plane's dashboard publishes it in ConfigMap
+# kube-public/kubeos-join-<token-id>, and it is needed BEFORE the join: the stale-record
+# deletion below uses it, and `kubeadm join` refuses to start while a Node object with this
+# hostname exists.
+#
+# The cluster CA is not on this machine yet, so it comes from kube-public/cluster-info -
+# public by design, readable even unauthenticated - and is VERIFIED against the CA hash in
+# the join command before it is trusted, which is exactly what
+# `kubeadm join --discovery-token-ca-cert-hash` does. Without that check a man in the middle
+# could hand us its own CA and read the bootstrap token.
+#
+# Warn-only, except for a CA mismatch: a join that can work must not be aborted because the
+# handover is missing, but a CA that does not match the hash must abort.
+fetch_join_handover() {
+    if [ -s "$JOIN_DASHBOARD_CONF" ]; then
+        return 0
+    fi
+    if [ -z "${JOIN_TOKEN_ID:-}" ] || [ -z "${JOIN_ENDPOINT:-}" ] || [ -z "${JOIN_TOKEN:-}" ]; then
+        log "this join string carries no bootstrap token id - no dashboard handover to fetch"
+        return 0
+    fi
+    if [ -z "${JOIN_CA_HASH:-}" ]; then
+        log "this join string carries no CA hash - cannot verify the cluster CA, so no handover"
+        return 0
+    fi
+    log "fetching the dashboard handover (kube-public/kubeos-join-$JOIN_TOKEN_ID)"
+    info=$(kubectl --server="https://$JOIN_ENDPOINT" --insecure-skip-tls-verify \
+        --token="$JOIN_TOKEN" -n kube-public get configmap cluster-info \
+        -o jsonpath='{.data.kubeconfig}' 2>/dev/null) || info=""
+    ca_b64=$(printf '%s\n' "$info" |
+        sed -n 's/^[[:space:]]*certificate-authority-data:[[:space:]]*//p' | head -n 1)
+    if [ -z "$ca_b64" ]; then
+        log "WARNING: could not read the cluster CA from kube-public/cluster-info on $JOIN_ENDPOINT"
+        return 0
+    fi
+    ( umask 077; printf '%s' "$ca_b64" | base64 -d > "$JOIN_CA_TMP" ) ||
+        { log "WARNING: could not write $JOIN_CA_TMP"; return 0; }
+    got=$(openssl x509 -in "$JOIN_CA_TMP" -noout -pubkey 2>/dev/null |
+        openssl pkey -pubin -outform der 2>/dev/null |
+        openssl dgst -sha256 -hex 2>/dev/null | awk '{print $NF}')
+    want=${JOIN_CA_HASH#sha256:}
+    if [ "$got" != "$want" ]; then
+        log "ERROR: the CA published by $JOIN_ENDPOINT does not match the CA hash in the join"
+        log "       command - refusing to trust it (a man in the middle would look like this)"
+        rm -f "$JOIN_CA_TMP"
+        return 1
+    fi
+    ( umask 077
+      cat > "$BOOTSTRAP_CONF" <<BOOTSTRAP
+apiVersion: v1
+kind: Config
+clusters:
+- name: kubeos
+  cluster:
+    server: https://$JOIN_ENDPOINT
+    certificate-authority: $JOIN_CA_TMP
+users:
+- name: bootstrap
+  user:
+    token: $JOIN_TOKEN
+contexts:
+- name: kubeos
+  context:
+    cluster: kubeos
+    user: bootstrap
+current-context: kubeos
+BOOTSTRAP
+    )
+    handover=$(kubectl --kubeconfig="$BOOTSTRAP_CONF" -n kube-public \
+        get configmap "kubeos-join-$JOIN_TOKEN_ID" -o jsonpath='{.data.kubeconfig}' 2>/dev/null) ||
+        handover=""
+    rm -f "$BOOTSTRAP_CONF" "$JOIN_CA_TMP"
+    if [ -z "$handover" ]; then
+        log "WARNING: no dashboard handover found (kube-public/kubeos-join-$JOIN_TOKEN_ID)."
+        log "         This node's dashboard will keep pointing at the cluster that is about to"
+        log "         be deleted; fix it afterwards with: install.sh --kubeconfig <control-plane>/admin.conf"
+        return 0
+    fi
+    ( umask 077; printf '%s' "$handover" | base64 -d > "$JOIN_DASHBOARD_CONF" ) ||
+        { log "WARNING: could not write $JOIN_DASHBOARD_CONF"; return 0; }
+    chmod 0600 "$JOIN_DASHBOARD_CONF" 2>/dev/null || true
+    log "dashboard handover fetched and written to $JOIN_DASHBOARD_CONF"
     return 0
 }
 
@@ -391,11 +530,14 @@ mkdir -p "$STATE"
 # hostname: `error execution phase kubelet-start: a Node with name "kubeos2" and status
 # "Ready" already exists in the cluster` (measured 2026-11-12, on a re-join after an
 # interrupted one). A re-join is exactly what a user does when the first attempt went
-# wrong, so this must not need a hand-run `kubectl delete node`. The join string carries
-# the cluster's dashboard kubeconfig (cluster-admin), which is the only credential this
+# wrong, so this must not need a hand-run `kubectl delete node`. The dashboard handover
+# fetched above carries a cluster-admin kubeconfig, which is the only credential this
 # machine has for the NEW cluster before it joins - use it to delete our own record only.
 # Without that kubeconfig there is nothing to authenticate with and the join will report
 # the same error, so the operator must delete the object by hand.
+if ! fetch_join_handover; then
+    die "the cluster CA does not match the join command's hash - refusing to join"
+fi
 THIS_NODE=$(hostname)
 if [ -s "$JOIN_DASHBOARD_CONF" ]; then
     if kubectl --kubeconfig="$JOIN_DASHBOARD_CONF" get node "$THIS_NODE" >/dev/null 2>&1; then

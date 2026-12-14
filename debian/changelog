@@ -1,3 +1,23 @@
+kubeos-cli (1.0.0-47) trixie; urgency=medium
+
+  * Join Cluster, part 2: the join token is the plain `kubeadm join` command.
+    The dashboard used to print a ~3,700-character base64 blob because it
+    embedded the joining node's dashboard kubeconfig (a ~1.5 KB CA certificate
+    plus a ~1 KB service-account token). It now prints exactly what
+    `kubeadm token create --print-join-command` prints - endpoint, bootstrap
+    token and CA hash, 166 characters - and the kubeconfig is published
+    separately in ConfigMap kube-public/kubeos-join-<token-id>.
+    node-setup grants a bootstrap token `get` on ConfigMaps in kube-public
+    (kubeadm's own Role allows only cluster-info), and kubeos-node-join fetches
+    the handover BEFORE the join: it needs it to delete a stale Node record,
+    and the cluster CA it must trust is taken from kube-public/cluster-info and
+    verified against the CA hash in the join command, exactly what
+    `kubeadm join --discovery-token-ca-cert-hash` does. A CA that does not
+    match the hash aborts the join; a missing handover only warns.
+    Old `KOSJOIN1.` strings still work.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 21:45:00 +0530
+
 kubeos-cli (1.0.0-46) trixie; urgency=medium
 
   * Write the node's ROLE onto its node object, so `kubectl get nodes` and the
