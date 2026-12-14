@@ -27,7 +27,53 @@
 set -eu
 
 log() { printf 'kubeos-node-join: %s\n' "$*"; }
-die() { printf 'kubeos-node-join: ERROR: %s\n' "$*" >&2; exit 1; }
+
+# ---- join progress, for the dashboard --------------------------------------
+# WHY A FILE: the dashboard's Join page has to answer "is the join still running?" while the
+# cluster it talks to is being deleted - and the credential it needs for that lives IN that
+# cluster. A file on this machine is the only channel that survives the reset, and the
+# dashboard gateway (same machine, stays up) serves it at /kubeos-join-status. The page shows
+# the phase, and on failure the reason instead of a spinner that never ends.
+JOIN_STATUS=/var/lib/kubeos/join-status.json
+JOIN_STATUS_TMP=$JOIN_STATUS.tmp
+JOIN_STARTED=$(date -u +%Y-%m-%dT%H:%M:%SZ)
+STATUS_FINAL=0
+
+# status <phase> [detail] - rewrite the file atomically. Never fatal: a join must not fail
+# because its progress could not be written down.
+status() {
+    phase=$1
+    detail=${2:-}
+    case $phase in
+        done | failed) STATUS_FINAL=1 ;;
+    esac
+    mkdir -p "$STATE" 2>/dev/null || true
+    python3 - "$JOIN_STATUS_TMP" "$phase" "$detail" "$JOIN_STARTED" <<'PY' || true
+import json, sys, time
+path, phase, detail, started = sys.argv[1:5]
+with open(path, "w", encoding="utf-8") as handle:
+    json.dump({"phase": phase, "detail": detail, "started": started,
+               "updated": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())}, handle)
+PY
+    mv -f "$JOIN_STATUS_TMP" "$JOIN_STATUS" 2>/dev/null || true
+    chmod 0644 "$JOIN_STATUS" 2>/dev/null || true
+}
+
+# On any unexpected exit, leave the reason where the dashboard can show it.
+# shellcheck disable=SC2317  # called from the EXIT trap, which shellcheck cannot see
+on_exit() {
+    code=$?
+    if [ "$code" -ne 0 ] && [ "$STATUS_FINAL" -eq 0 ]; then
+        status failed "the join stopped unexpectedly (exit $code) - see: journalctl -u kubeos-node-join -n 50"
+    fi
+}
+trap on_exit EXIT
+
+die() {
+    printf 'kubeos-node-join: ERROR: %s\n' "$*" >&2
+    status failed "$*"
+    exit 1
+}
 
 CRI_SOCKET=unix:///run/containerd/containerd.sock
 STATE=/var/lib/kubeos
@@ -80,6 +126,7 @@ PROXY_CRB=kubeos:kube-proxy
 [ "$(id -u)" -eq 0 ] || die "run this as root"
 [ $# -eq 1 ] || die "usage: $0 '<join string from the dashboard, or a kubeadm join command>'"
 BUNDLE=$1
+status preparing "reading the join command"
 
 # ---- decode the join string ------------------------------------------------
 # Two accepted forms, because the dashboard prints the first and an operator following the
@@ -381,6 +428,7 @@ BOOTSTRAP
 }
 
 # ---- 1. this machine stops being a control plane ---------------------------
+status stopping "stopping this machine's control plane"
 log "disabling the control-plane units (a worker runs containerd, kubelet and kube-proxy only)"
 # NO "does this unit exist" guard around the disable. The first version used
 #     systemctl list-unit-files "$unit" | grep -q "$unit"
@@ -490,6 +538,7 @@ if [ -n "$failed_units" ]; then
 fi
 
 # ---- 2. discard the one-node cluster --------------------------------------
+status resetting "discarding this machine's own cluster"
 log "discarding this node's own cluster (kubeadm reset)"
 if ! kubeadm reset --force --cri-socket "$CRI_SOCKET" >/tmp/kubeos-node-join-reset.log 2>&1; then
     log "kubeadm reset reported a failure; see /tmp/kubeos-node-join-reset.log (continuing)"
@@ -535,6 +584,7 @@ mkdir -p "$STATE"
 # machine has for the NEW cluster before it joins - use it to delete our own record only.
 # Without that kubeconfig there is nothing to authenticate with and the join will report
 # the same error, so the operator must delete the object by hand.
+status handover "fetching the dashboard handover"
 if ! fetch_join_handover; then
     die "the cluster CA does not match the join command's hash - refusing to join"
 fi
@@ -549,6 +599,7 @@ if [ -s "$JOIN_DASHBOARD_CONF" ]; then
 fi
 
 # ---- 3. join ---------------------------------------------------------------
+status joining "joining the control plane"
 if [ -n "${JOIN_COMMAND:-}" ]; then
     log "joining with: $JOIN_COMMAND"
     # shellcheck disable=SC2086
@@ -842,6 +893,7 @@ label_worker() {
 }
 
 # ---- 5. it has to be Ready, not merely joined -----------------------------
+status waiting-ready "waiting for this node to be Ready"
 log "waiting for this node to become Ready"
 i=1
 while [ "$i" -le $((NODE_READY_TIMEOUT / 3)) ]; do
@@ -853,7 +905,9 @@ while [ "$i" -le $((NODE_READY_TIMEOUT / 3)) ]; do
         # and a join that fails after this point must still leave a correctly labelled node.
         label_worker
         install_kube_proxy
+        status dashboard "re-pointing this node's dashboard"
         adopt_dashboard
+        status "done" "this node is a worker of the cluster"
         exit 0
     fi
     sleep 3
