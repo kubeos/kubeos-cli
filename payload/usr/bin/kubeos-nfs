@@ -82,71 +82,46 @@ case $action in
         export KUBECONFIG="$ADMIN_CONF"
         command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
 
-        mount_options=""
-        old_ifs=$IFS
-        IFS=,
-        for option in $options; do
-            mount_options="$mount_options
-    - $option"
-        done
-        IFS=$old_ifs
-
-        pv=$(cat <<PV
-apiVersion: v1
-kind: PersistentVolume
-metadata:
-  name: ${name}
-  labels:
-    kubeos.io/nfs: "true"
-spec:
-  capacity:
-    storage: ${capacity}
-  accessModes:
-    - ${access}
-  persistentVolumeReclaimPolicy: ${reclaim}
-  storageClassName: ${CLASS_NAME}
-  mountOptions:${mount_options}
-  nfs:
-    server: ${server}
-    path: ${path}
-PV
-)
-        printf '%s\n' "$pv" | kubectl apply -f - >/dev/null || die "could not create the PV"
-        log "PersistentVolume $name created (${server}:${path}, ${capacity}, ${access})"
-
+        claim_block=""
         if [ -n "$claim" ]; then
             valid_name "$claim" || die "invalid claim name"
             valid_name "$namespace" || die "invalid namespace"
-            pvc=$(cat <<PVC
-apiVersion: v1
-kind: PersistentVolumeClaim
-metadata:
-  name: ${claim}
-  namespace: ${namespace}
-spec:
-  accessModes:
-    - ${access}
-  storageClassName: ${CLASS_NAME}
-  resources:
-    requests:
-      storage: ${capacity}
-PVC
-)
-            printf '%s\n' "$pvc" | kubectl apply -f - >/dev/null || die "could not create the PVC"
-            log "PersistentVolumeClaim $namespace/$claim created"
+            claim_block="  claim:
+    name: ${claim}
+    namespace: ${namespace}"
         fi
+
+        export_object=$(cat <<EXPORT
+apiVersion: storage.kubeos.io/v1alpha1
+kind: NFSExport
+metadata:
+  name: ${name}
+  labels:
+    kubeos.in/component: nfs
+spec:
+  server: ${server}
+  path: ${path}
+  capacity: ${capacity}
+  accessMode: ${access}
+  mountOptions: ${options}
+  reclaimPolicy: ${reclaim}
+${claim_block}
+EXPORT
+)
+        printf '%s\n' "$export_object" | kubectl apply -f - >/dev/null ||
+            die "could not create the NFSExport"
+        log "NFSExport $name created (${server}:${path}, ${capacity}, ${access})"
+        log "the kubeos-nfs-controller mounts it and creates the PV/PVC; check: kubectl get nfsexport $name"
         ;;
     list)
         [ $# -eq 0 ] || usage
         [ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on the control plane"
         export KUBECONFIG="$ADMIN_CONF"
         command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
-        printf 'NAME\tCAPACITY\tACCESS\tCLASS\tSERVER\tPATH\n'
-        kubectl get pv -o custom-columns='NAME:.metadata.name,CAPACITY:.spec.capacity.storage,ACCESS:.spec.accessModes[*],CLASS:.spec.storageClassName,SERVER:.spec.nfs.server,PATH:.spec.nfs.path' --no-headers 2>/dev/null \
-            | awk -v c="$CLASS_NAME" '$4 == c' || true
-        printf '\nNAMESPACE\tNAME\tCLASS\tCAPACITY\n'
-        kubectl get pvc -A -o custom-columns='NAMESPACE:.metadata.namespace,NAME:.metadata.name,CLASS:.spec.storageClassName,CAPACITY:.spec.resources.requests.storage' --no-headers 2>/dev/null \
-            | awk -v c="$CLASS_NAME" '$3 == c' || true
+        printf 'NAME\tSERVER\tPATH\tPHASE\tPV\tCLAIM\n'
+        kubectl get nfsexports \
+            -o custom-columns='NAME:.metadata.name,SERVER:.spec.server,PATH:.spec.path,PHASE:.status.phase,PV:.status.pvName,CLAIM:.status.pvcName' \
+            --no-headers 2>/dev/null || true
         ;;
     browse)
         server=""; path=""; sub=""; options=$DEFAULT_OPTIONS

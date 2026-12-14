@@ -3,9 +3,9 @@
 # WHEN   Applied by /usr/bin/node-setup once the API server answers, after
 #        the certificates and kubeconfigs exist.
 # WHY    Nothing here is a workload, so none of it is a Pod:
-#        - flanneld and kubeos-coredns authenticate with client certificates minted
-#          at first boot (CN=system:flannel, CN=system:coredns); these bindings give
-#          those users exactly what their binaries ask for.
+#        - kubeos-coredns authenticates with a client certificate minted at first
+#          boot (CN=system:coredns); this binding gives it exactly what its binary
+#          asks for.
 #        - kube-proxy authenticates as system:kube-proxy, which kubeadm's addon
 #          normally binds to system:node-proxier for you. Without this binding
 #          kube-proxy starts, cannot list Services, and silently programs nothing.
@@ -45,35 +45,6 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: kubeadm:cluster-admins
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRole
-metadata:
-  name: kubeos:flannel
-rules:
-  # flanneld reads each node's podCIDR and records its own subnet in annotations.
-  - apiGroups: [""]
-    resources: ["nodes", "nodes/status"]
-    verbs: ["get", "list", "watch", "patch", "update"]
-  - apiGroups: [""]
-    resources: ["events"]
-    verbs: ["create", "patch"]
-  - apiGroups: [""]
-    resources: ["pods", "namespaces"]
-    verbs: ["get", "list", "watch"]
----
-apiVersion: rbac.authorization.k8s.io/v1
-kind: ClusterRoleBinding
-metadata:
-  name: kubeos:flannel
-roleRef:
-  apiGroup: rbac.authorization.k8s.io
-  kind: ClusterRole
-  name: kubeos:flannel
-subjects:
-  - kind: User
-    name: system:flannel
-    apiGroup: rbac.authorization.k8s.io
 ---
 # kubeadm normally ships this inside its kube-proxy addon.
 apiVersion: rbac.authorization.k8s.io/v1

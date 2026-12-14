@@ -1,3 +1,63 @@
+kubeos-cli (1.0.0-45) trixie; urgency=medium
+
+  * Also start the NFS/LVM controllers on the "already installed" early-exit
+    path. 1.0.0-44 started them only after a (re)install, but the wrapper exits
+    early when the dashboard is already serving and its payload is unchanged -
+    which is every node that upgrades only kubeos-cli, and every boot where the
+    dashboard came up first. Measured on 192.168.122.5: after installing
+    1.0.0-44 and running kubeos-dashboard-install, both controllers were still
+    inactive. The early-exit path now starts whatever is not running (it does
+    not restart a healthy one), so an existing node is repaired by the upgrade
+    itself.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 12:30:00 +0530
+
+kubeos-cli (1.0.0-44) trixie; urgency=medium
+
+  * Start the dashboard's NFS/LVM controllers after installing the dashboard.
+    kubeos-dashboard-install runs install.sh with --no-start and then restarts
+    only kubeos-dashboard, -auth and -console, so the two controllers that ship
+    in the dashboard release were enabled but never started: they stayed
+    "enabled / inactive (dead)" until the next reboot, and the Disks and NFS
+    pages wrote LVMVolumeGroup / NFSExport objects that nothing reconciled
+    (measured on both test nodes, 2026-12-14). The wrapper now starts
+    kubeos-lvm-controller (every node) and kubeos-nfs-controller (control plane
+    only, its unit's ConditionPathExists makes a worker skip it), and
+    kubeos-node-join starts the LVM controller on a joined worker for the same
+    reason.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 12:20:00 +0530
+
+kubeos-cli (1.0.0-43) trixie; urgency=medium
+
+  * kubeos-disks-create speaks the LVMVolumeGroup / LVMThinPool CRDs: it creates the
+    same objects the dashboard's Disks page creates and waits for the
+    kubeos-lvm-controller's status. --direct keeps the old LVM commands for the
+    recovery case.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 14 Dec 2026 03:15:00 +0530
+
+kubeos-cli (1.0.0-42) trixie; urgency=medium
+
+  * kubeos-nfs now speaks the NFSExport CRD instead of creating PV/PVC by hand.
+    `attach` creates one NFSExport object and the kubeos-nfs-controller (shipped
+    with kubeos-dashboard) mounts the export, creates the StorageClass/PV/PVC and
+    writes the status; `list` lists the NFSExport objects with phase/PV/claim.
+    This is the same object the dashboard writes, so the CLI and the dashboard
+    can no longer drift. `browse` keeps its direct mount as the recovery path.
+
+ -- KubeOS <mail@kubeos.in>  Sat, 13 Dec 2026 20:45:00 +0530
+
+kubeos-cli (1.0.0-41) trixie; urgency=medium
+
+  * Remove the flannel leftovers. flanneld is no longer shipped (kubeos-network
+    1.9.1-13) and the CNI is the bridge+host-local plugin on cni0, so node-setup
+    no longer mints the system:flannel client certificate or writes
+    /etc/kubernetes/flannel.conf, and native-services.yaml no longer creates the
+    kubeos:flannel ClusterRole and ClusterRoleBinding. Nothing used them.
+
+ -- KubeOS <mail@kubeos.in>  Wed, 10 Dec 2026 17:55:00 +0530
+
 kubeos-cli (1.0.0-40) trixie; urgency=medium
 
   * The dashboard installer no longer keeps a copy of the release under

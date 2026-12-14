@@ -4,17 +4,22 @@
 # WHEN   on the node, as root:
 #            kubeos-disks-create vg --device /dev/sdb --name kubeos-vg
 #            kubeos-disks-create thinpool --vg kubeos-vg --name kubeos-data --size 10g
-# WHY    the dashboard's Disks page can create these; the shipped CLI could only
-#        report (kubeos-disks-report). A headless/SSH-only operator had no way to
-#        prepare the data disk. This command runs the same checks and the same
-#        pvcreate/vgcreate/lvcreate as the page, with no Pod.
-# SAFE   Refuses a device that is not a whole empty disk (mounted, partitioned, or
-#        already a PV), refuses an existing VG/thin pool, and never deletes anything.
+# WHY    the dashboard's Disks page creates LVMVolumeGroup / LVMThinPool objects and the
+#        kubeos-lvm-controller does the work. The CLI used to run pvcreate/vgcreate/
+#        lvcreate itself, so the two could drift. It now creates the SAME objects and
+#        waits for the controller's status - one implementation, two frontends.
+#        `--direct` keeps the old behaviour for the recovery case: when the cluster (and
+#        therefore the controller) is down, the node can still prepare its own disk.
+# SAFE   The object path never deletes anything. The direct path refuses a device that is
+#        not a whole empty disk (mounted, partitioned, or already a PV), refuses an
+#        existing VG/thin pool, and never deletes anything.
 set -eu
 
 NAME_RE='^[A-Za-z0-9+_.-]+$'
 DEVICE_RE='^/dev/[A-Za-z0-9/._-]+$'
 SIZE_RE='^[0-9]+(\.[0-9]+)?[bBkKmMgGtTpPeE]?$'
+ADMIN_CONF=/etc/kubernetes/admin.conf
+DIRECT=0
 
 log() { printf 'kubeos-disks-create: %s\n' "$*"; }
 die() { printf 'kubeos-disks-create: ERROR: %s\n' "$*" >&2; exit 1; }
@@ -22,10 +27,34 @@ die() { printf 'kubeos-disks-create: ERROR: %s\n' "$*" >&2; exit 1; }
 usage() {
     cat >&2 <<'USAGE'
 usage:
-  kubeos-disks-create vg --device /dev/sdb --name kubeos-vg
-  kubeos-disks-create thinpool --vg kubeos-vg --name kubeos-data [--size 10g]
+  kubeos-disks-create vg --device /dev/sdb --name kubeos-vg [--direct]
+  kubeos-disks-create thinpool --vg kubeos-vg --name kubeos-data [--size 10g] [--direct]
+
+  Without --direct the command creates an LVMVolumeGroup / LVMThinPool object and waits
+  for the kubeos-lvm-controller to report Created or Error. --direct runs the LVM
+  commands here instead, for when the cluster is down.
 USAGE
     exit 2
+}
+
+# wait_for_status <kind> <name>
+wait_for_status() {
+    kind=$1
+    name=$2
+    i=0
+    while [ "$i" -lt 60 ]; do
+        phase=$(kubectl get "$kind" "$name" -o jsonpath='{.status.phase}' 2>/dev/null || true)
+        case "$phase" in
+            Created) return 0 ;;
+            Error)
+                message=$(kubectl get "$kind" "$name" -o jsonpath='{.status.message}' 2>/dev/null || true)
+                die "the controller could not create it: ${message:-unknown error}"
+                ;;
+        esac
+        sleep 1
+        i=$((i + 1))
+    done
+    die "timed out waiting for the controller (check: kubectl get $kind $name)"
 }
 
 [ "$(id -u)" -eq 0 ] || die "run this as root"
@@ -41,6 +70,7 @@ case $action in
             case $1 in
                 --device) [ $# -ge 2 ] || usage; device=$2; shift 2 ;;
                 --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
+                --direct) DIRECT=1; shift ;;
                 *) usage ;;
             esac
         done
@@ -58,8 +88,26 @@ case $action in
         [ -z "$group" ] || die "$device already belongs to volume group $group"
         children=$(lsblk -rno NAME "$device" 2>/dev/null | wc -l)
         [ "$children" -le 1 ] || die "$device has partitions on it; refusing to overwrite it"
-        pvcreate -ff -y "$device" >/dev/null || die "pvcreate failed on $device"
-        vgcreate "$name" "$device" >/dev/null || die "vgcreate failed"
+        if [ "$DIRECT" -eq 1 ]; then
+            pvcreate -ff -y "$device" >/dev/null || die "pvcreate failed on $device"
+            vgcreate "$name" "$device" >/dev/null || die "vgcreate failed"
+            log "volume group $name created on $device (direct)"
+            exit 0
+        fi
+        [ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on a node with a cluster, or use --direct"
+        export KUBECONFIG="$ADMIN_CONF"
+        command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+        node=$(hostname)
+        cat <<EOF | kubectl apply -f - >/dev/null || die "could not create the LVMVolumeGroup"
+apiVersion: storage.kubeos.io/v1alpha1
+kind: LVMVolumeGroup
+metadata:
+  name: ${name}
+spec:
+  nodeName: ${node}
+  device: ${device}
+EOF
+        wait_for_status lvmvolumegroup "$name"
         log "volume group $name created on $device"
         ;;
     thinpool)
@@ -71,6 +119,7 @@ case $action in
                 --vg) [ $# -ge 2 ] || usage; vg=$2; shift 2 ;;
                 --name) [ $# -ge 2 ] || usage; name=$2; shift 2 ;;
                 --size) [ $# -ge 2 ] || usage; size=$2; shift 2 ;;
+                --direct) DIRECT=1; shift ;;
                 *) usage ;;
             esac
         done
@@ -83,15 +132,34 @@ case $action in
             printf '%s' "$size" | grep -Eq "$SIZE_RE" \
                 || die "invalid size (for example 8g, 512m, 1.5t)"
         fi
-        vgs --noheadings -o vg_name 2>/dev/null | tr -d ' ' | grep -qx "$vg" \
-            || die "volume group $vg does not exist"
-        if [ -n "$size" ]; then
-            lvcreate --type thin-pool -L "$size" -n "$name" "$vg" >/dev/null \
-                || die "lvcreate failed"
-        else
-            lvcreate --type thin-pool -l 100%FREE -n "$name" "$vg" >/dev/null \
-                || die "lvcreate failed"
+        if [ "$DIRECT" -eq 1 ]; then
+            vgs --noheadings -o vg_name 2>/dev/null | tr -d ' ' | grep -qx "$vg" \
+                || die "volume group $vg does not exist"
+            if [ -n "$size" ]; then
+                lvcreate --type thin-pool -L "$size" -n "$name" "$vg" >/dev/null \
+                    || die "lvcreate failed"
+            else
+                lvcreate --type thin-pool -l 100%FREE -n "$name" "$vg" >/dev/null \
+                    || die "lvcreate failed"
+            fi
+            log "thin pool $name created in $vg (direct)"
+            exit 0
         fi
+        [ -f "$ADMIN_CONF" ] || die "$ADMIN_CONF is missing - run this on a node with a cluster, or use --direct"
+        export KUBECONFIG="$ADMIN_CONF"
+        command -v kubectl >/dev/null 2>&1 || die "kubectl is not installed"
+        node=$(hostname)
+        cat <<EOF | kubectl apply -f - >/dev/null || die "could not create the LVMThinPool"
+apiVersion: storage.kubeos.io/v1alpha1
+kind: LVMThinPool
+metadata:
+  name: ${name}
+spec:
+  nodeName: ${node}
+  volumeGroup: ${vg}
+  size: ${size}
+EOF
+        wait_for_status lvmthinpool "$name"
         log "thin pool $name created in $vg"
         ;;
     -h|--help|help) usage ;;
