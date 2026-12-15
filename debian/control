@@ -14,6 +14,7 @@ Description: KubeOS node orchestration: first boot, certificates, routes, disk f
  The commands that turn a freshly installed machine into a working KubeOS node and
  keep it one: node-setup/node-ready (first boot), kubeos-node-join and
  kubeos-node-standalone (membership), kubeos-node-token (the join string),
+ kubeos-node-role (the node's control-plane/worker label),
  kubeos-cert-renew (the 365-day control-plane certificates), kubeos-pod-routes
  (cross-node pod routing), kubeos-disks-report and kubeos-disks-create (LVM facts
  and creation), kubeos-nfs (NFS attach/browse), kubeos-rebalance (spread the

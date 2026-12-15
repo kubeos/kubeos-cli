@@ -46,13 +46,28 @@ INSTALL_SH_CANDIDATES="/usr/share/kubeos/dashboard/install.sh"
 [ "$(id -u)" -eq 0 ] || die "run this as root"
 HOST=$(cat /etc/hostname 2>/dev/null || hostname)
 
+# --removed: the CONTROL PLANE asked for this node to leave the cluster (the dashboard's
+# "Remove node" action, delivered by kubeos-console.service). It means the membership check
+# below is not needed - the answer is already known - and that this node must delete its own
+# Node object AFTER stopping kubelet, because a running kubelet re-creates that object within
+# seconds (which is why the old "just delete the node" never removed anything).
+REMOVED=0
+case ${1:-} in
+    --removed) REMOVED=1 ;;
+    "") ;;
+    *) die "usage: $0 [--removed]" ;;
+esac
+
 # ---- 1. refuse when there is nothing to do ---------------------------------
 # "Still a member?" must distinguish the API ANSWERING "not found" (the node was removed -
 # proceed) from the API NOT ANSWERING (network down, apiserver restarting, broken kubeconfig -
 # refuse: we cannot know). The old version discarded stderr and treated every failure as
 # "removed", which wiped a live node during an API outage.
 asked=0
-if [ -s "$DASHBOARD_KUBECONFIG" ] && [ -x "$KUBECTL" ]; then
+if [ "$REMOVED" -eq 1 ]; then
+    log "the control plane asked for this node to leave the cluster - skipping the membership check"
+    asked=1
+elif [ -s "$DASHBOARD_KUBECONFIG" ] && [ -x "$KUBECTL" ]; then
     asked=1
     if member_error=$("$KUBECTL" --kubeconfig "$DASHBOARD_KUBECONFIG" get node "$HOST" -o name 2>&1); then
         log "this machine is still a node of the cluster its dashboard points at - nothing to do"
@@ -123,6 +138,14 @@ CP_UNITS="etcd kube-apiserver kube-controller-manager kube-scheduler kube-proxy
 kubeos-coredns kubeos-metrics-server kubeos-storage-provisioner"
 log "stopping kubelet and discarding the old cluster identity"
 "$SYSTEMCTL" stop kubelet >/dev/null 2>&1 || true
+# Now that kubelet cannot re-create it, remove this node's own object from the cluster. The
+# dashboard kubeconfig is cluster-admin (it came with the join), so no extra credential is
+# needed; a failure only warns, because the rebuild below must still happen.
+if [ "$REMOVED" -eq 1 ] && [ -s "$DASHBOARD_KUBECONFIG" ] && [ -x "$KUBECTL" ]; then
+    log "deleting this node's own object from the cluster (kubelet is stopped, so it cannot come back)"
+    "$KUBECTL" --kubeconfig "$DASHBOARD_KUBECONFIG" delete node "$HOST" --ignore-not-found ||
+        log "WARNING: could not delete the node object - the rebuild continues"
+fi
 # shellcheck disable=SC2086  # deliberately unquoted: one argument per unit
 "$SYSTEMCTL" stop $CP_UNITS >/dev/null 2>&1 || true
 # shellcheck disable=SC2086

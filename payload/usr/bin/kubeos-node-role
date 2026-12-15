@@ -1,0 +1,100 @@
+#!/bin/sh
+# WHEN   run as root on a KubeOS node that is already part of a cluster, to write this
+#        machine's ROLE onto its node object. The package postinst runs it on every
+#        install/upgrade, so a node installed before the role labels existed picks one up
+#        without a reboot. It is also safe to run by hand:
+#            kubeos-node-role                  # detect the role from this machine
+#            kubeos-node-role control-plane    # force it
+#            kubeos-node-role worker
+# WHY    Kubernetes has no worker/control-plane node type. The only thing that makes the
+#        role visible in `kubectl get nodes` and in the dashboard's Nodes page is the
+#        node-role.kubernetes.io/* label, and nothing wrote it until 2026-12-14 (measured
+#        on 192.168.122.5: ROLES <none>, no node-role label at all). node-ready writes it
+#        on first boot and kubeos-node-join writes it on a join - but a node installed
+#        BEFORE those fixes never runs either of them again, so without this an upgrade
+#        would leave it unlabelled for ever.
+# SAFE   Idempotent and warn-only: a missing kubeconfig or an unreachable API prints a
+#        warning and exits 0, so it can never break a package upgrade. It only ever
+#        touches THIS node's own role labels.
+set -eu
+
+log() { printf 'kubeos-node-role: %s\n' "$*"; }
+
+# The two identities a KubeOS node can hold. admin.conf exists only on a control plane;
+# a joined worker has no admin.conf and uses the dashboard kubeconfig the join wrote.
+ADMIN_CONF=/etc/kubernetes/admin.conf
+WORKER_CONF=/root/.kube/config
+# The kubelet's own kubeconfig is the only one whose client certificate is the NODE's
+# identity (CN system:node:<name>); admin.conf is kubernetes-admin and the dashboard
+# kubeconfig is a service account, so neither can answer "what is this node called".
+KUBELET_CONF=/etc/kubernetes/kubelet.conf
+ROLE_PREFIX=node-role.kubernetes.io
+
+# The node name kubelet ACTUALLY registered, which is not always `hostname`: a machine
+# renamed after its kubelet started keeps the old node object until kubelet restarts
+# (measured on 192.168.122.6 on 2026-12-14: hostname shaik2, node object shaik, so
+# `kubectl label node shaik2` answered NotFound and the label was never applied). The
+# kubelet's own client certificate carries the authoritative name in its CN,
+# `system:node:<name>`, so read it from there and fall back to `hostname` when the
+# certificate is not readable.
+node_name() {
+    kubeconfig_file=$1
+    cn=$(kubectl config view --raw --kubeconfig="$kubeconfig_file" \
+            -o jsonpath='{.users[0].user.client-certificate-data}' 2>/dev/null |
+        base64 -d 2>/dev/null |
+        openssl x509 -noout -subject -nameopt multiline 2>/dev/null |
+        sed -n 's/^ *commonName *= *//p')
+    case $cn in
+        system:node:*) printf '%s\n' "${cn#system:node:}" ;;
+        *) printf '%s\n' "$(hostname)" ;;
+    esac
+}
+
+role=${1:-}
+if [ -z "$role" ]; then
+    if [ -f "$ADMIN_CONF" ]; then
+        role=control-plane
+    elif [ -f "$WORKER_CONF" ]; then
+        role=worker
+    else
+        log "not a cluster node yet (no $ADMIN_CONF and no $WORKER_CONF) - nothing to label"
+        exit 0
+    fi
+fi
+
+# The control-plane/master labels are REMOVED in the same call as the one being added, so
+# a node can never show both roles (a re-join, or a node object that already exists in the
+# target cluster). `-` after a key deletes it; deleting a label that is not there is a
+# no-op (verified on 192.168.122.5).
+ok=0
+case $role in
+    control-plane)
+        conf=$ADMIN_CONF
+        name=$(node_name "$KUBELET_CONF")
+        if KUBECONFIG=$conf kubectl label node "$name" \
+                "$ROLE_PREFIX/control-plane=" "$ROLE_PREFIX/worker-" \
+                --overwrite >/dev/null 2>&1; then
+            ok=1
+        fi
+        ;;
+    worker)
+        conf=$WORKER_CONF
+        name=$(node_name "$KUBELET_CONF")
+        if KUBECONFIG=$conf kubectl label node "$name" \
+                "$ROLE_PREFIX/worker=" "$ROLE_PREFIX/control-plane-" "$ROLE_PREFIX/master-" \
+                --overwrite >/dev/null 2>&1; then
+            ok=1
+        fi
+        ;;
+    *)
+        log "unknown role '$role' (expected control-plane or worker)"
+        exit 2
+        ;;
+esac
+
+if [ "$ok" -eq 1 ]; then
+    log "node $name is labelled $ROLE_PREFIX/$role"
+else
+    log "WARNING: could not label node $name as $role (is the API reachable?)"
+fi
+exit 0

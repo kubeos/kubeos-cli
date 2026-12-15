@@ -1,3 +1,70 @@
+kubeos-cli (1.0.0-49) trixie; urgency=medium
+
+  * kubeos-node-standalone --removed: the removal path the dashboard's Delete
+    action uses. The control plane writes kubeos.io/remove=true on the node; the
+    node's own dashboard sees it and runs this script with --removed, which
+    skips the membership check (the answer is already known), stops kubelet
+    FIRST (so it cannot re-create the Node object), deletes the node's own
+    object, and rebuilds the machine as a standalone node. Without --removed the
+    script behaves exactly as before.
+
+ -- KubeOS <mail@kubeos.in>  Tue, 15 Dec 2026 00:45:00 +0530
+
+kubeos-cli (1.0.0-48) trixie; urgency=medium
+
+  * Never reuse a join handover from a previous join. /run/kubeos-join-dashboard.conf
+    survives a re-join, and fetch_join_handover returned early when it existed -
+    but its token expires after 60 minutes, so the stale-Node-record deletion
+    could not authenticate, was skipped silently, and kubeadm then refused with
+    "a Node with name <name> and status Ready already exists in the cluster"
+    (measured on 192.168.122.6 on 2026-12-14). The handover is now removed at the
+    start of every join, so the fetch always runs fresh; the KOSJOIN1 decoder
+    still writes its own one. The deletion also distinguishes "no stale record"
+    (NotFound) from "cannot read the cluster" and warns with the exact command
+    to run on the control plane.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 23:50:00 +0530
+
+kubeos-cli (1.0.0-47) trixie; urgency=medium
+
+  * Join Cluster, part 2: the join token is the plain `kubeadm join` command.
+    The dashboard used to print a ~3,700-character base64 blob because it
+    embedded the joining node's dashboard kubeconfig (a ~1.5 KB CA certificate
+    plus a ~1 KB service-account token). It now prints exactly what
+    `kubeadm token create --print-join-command` prints - endpoint, bootstrap
+    token and CA hash, 166 characters - and the kubeconfig is published
+    separately in ConfigMap kube-public/kubeos-join-<token-id>.
+    node-setup grants a bootstrap token `get` on ConfigMaps in kube-public
+    (kubeadm's own Role allows only cluster-info), and kubeos-node-join fetches
+    the handover BEFORE the join: it needs it to delete a stale Node record,
+    and the cluster CA it must trust is taken from kube-public/cluster-info and
+    verified against the CA hash in the join command, exactly what
+    `kubeadm join --discovery-token-ca-cert-hash` does. A CA that does not
+    match the hash aborts the join; a missing handover only warns.
+    Old `KOSJOIN1.` strings still work.
+
+ -- KubeOS <mail@kubeos.in>  Mon, 14 Dec 2026 21:45:00 +0530
+
+kubeos-cli (1.0.0-46) trixie; urgency=medium
+
+  * Write the node's ROLE onto its node object, so `kubectl get nodes` and the
+    dashboard's Nodes page show control-plane / worker instead of nothing.
+    Kubernetes has no worker/control-plane node type; the only thing that makes
+    the role visible is the node-role.kubernetes.io/* label, and nothing ever
+    wrote it (measured 2026-12-14 on 192.168.122.5: ROLES <none>, no node-role
+    label at all). node-ready labels the control plane after the node is Ready,
+    kubeos-node-join labels a joined node as a worker (removing control-plane and
+    master in the same call so a node can never show both), and the new
+    kubeos-node-role helper - run by this package's postinst - labels a node that
+    was installed before these fixes, so an upgrade repairs an existing cluster
+    without a reboot. The helper takes the node name from the kubelet's own
+    client certificate (CN system:node:<name>) instead of `hostname`, because a
+    machine renamed after its kubelet started keeps the old node object: measured
+    on 192.168.122.6 (hostname shaik2, node object shaik), where labelling by
+    hostname answered NotFound and the role stayed empty.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 14 Dec 2026 21:10:00 +0530
+
 kubeos-cli (1.0.0-45) trixie; urgency=medium
 
   * Also start the NFS/LVM controllers on the "already installed" early-exit

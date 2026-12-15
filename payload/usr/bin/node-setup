@@ -722,9 +722,40 @@ subjects:
   - apiGroup: rbac.authorization.k8s.io
     kind: Group
     name: system:bootstrappers:kubeadm:default-node-token
+---
+# The dashboard handover (the dashboard's Join page): the control plane writes the joining
+# node's dashboard kubeconfig into ConfigMap kube-public/kubeos-join-<token-id>, and the node
+# reads it AFTER kubeadm join with the same bootstrap token. Without this Role that read is
+# Forbidden and the joined node's dashboard stays pointed at the cluster kubeadm reset
+# deleted. kube-public is the namespace Kubernetes reserves for public data (cluster-info,
+# kube-root-ca.crt), the verb is get only, and what the ConfigMap holds is a 60-minute
+# credential - the same one the old join string carried in plain sight.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: kubeos:bootstrap-join-handover
+  namespace: kube-public
+rules:
+  - apiGroups: [""]
+    resources: ["configmaps"]
+    verbs: ["get"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: kubeos:bootstrap-join-handover
+  namespace: kube-public
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: kubeos:bootstrap-join-handover
+subjects:
+  - apiGroup: rbac.authorization.k8s.io
+    kind: Group
+    name: system:bootstrappers:kubeadm:default-node-token
 RBAC
 if ! kubectl apply -f "$JOIN_RBAC" >/dev/null; then
-    log "WARNING: could not grant bootstrap tokens read access to the kubeadm config"
+    log "WARNING: could not grant bootstrap tokens read access to the kubeadm config and the join handover"
 fi
 rm -f "$JOIN_RBAC"
 log "join command for another node: kubeadm token create --print-join-command"

@@ -32,5 +32,12 @@ if [ -d /run/systemd/system ]; then
     # oneshot so a failed run from a previous version is not reported as the current state.
     systemctl reset-failed kubeos-pod-routes.service >/dev/null 2>&1 || true
     systemctl start kubeos-pod-routes.service >/dev/null 2>&1 || true
+
+    # Write this machine's ROLE onto its node object. node-ready does it on first boot and
+    # kubeos-node-join on a join, but a node installed BEFORE those fixes never runs either
+    # of them again - without this an upgrade would leave it unlabelled for ever (measured
+    # 2026-12-14: every KubeOS node showed ROLES <none>). The helper exits 0 on every
+    # failure, so this can never break an upgrade.
+    /usr/bin/kubeos-node-role || true
 fi
 exit 0
