@@ -154,9 +154,9 @@ if [ ! -d "$WORK/$RELEASE" ]; then
 fi
 cp -a "$WORK/$RELEASE/." "$PAYLOAD_DIR/"
 chmod 0755 "$PAYLOAD_DIR/install.sh"
-# The unpack MERGES into the directory, so a plugin that a new release renamed or removed would
-# stay behind and keep being served (exactly what happened when the plugin id moved from
-# "kubeos" to "kubeos-branding" and back). Prune anything the current release does not carry.
+# The unpack MERGES into the directory, so anything a new release renamed or removed would stay
+# behind and keep being served (exactly what happened when the plugin id moved from "kubeos" to
+# "kubeos-branding" and back). Prune what the current release does not carry.
 if [ -d "$WORK/$RELEASE/share/plugins" ]; then
     for old in "$PAYLOAD_DIR"/share/plugins/*; do
         [ -e "$old" ] || continue
@@ -164,6 +164,12 @@ if [ -d "$WORK/$RELEASE/share/plugins" ]; then
         log "removing $old (not part of release $RELEASE)"
         rm -rf "$old"
     done
+elif [ -d "$PAYLOAD_DIR/share/plugins" ]; then
+    # 0.1.0-46 dropped the Headlamp runtime plugin entirely: the release has no share/plugins,
+    # so the loop above never runs and the old bundle would sit in the payload for ever
+    # (measured 2026-12-19 on 192.168.122.5/.6 after installing 0.1.0-46).
+    log "removing $PAYLOAD_DIR/share/plugins (release $RELEASE has no runtime plugin)"
+    rm -rf "$PAYLOAD_DIR/share/plugins"
 fi
 for old in /root/kubeos-dashboard-*/; do
     [ -d "$old" ] || continue
