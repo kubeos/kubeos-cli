@@ -1,3 +1,13 @@
+kubeos-cli (1.0.0-51) trixie; urgency=medium
+
+  * Ship kubeos-event-cleanup: kubelet's first image-GC run at startup races
+    cadvisor's filesystem cache and records a false InvalidDiskCapacity event.
+    The unit runs once per kubelet start (boot, join, upgrade restart) and
+    deletes that event only while the image filesystem capacity is valid, so a
+    real 0-capacity problem keeps its event.
+
+ -- KubeOS <mail@kubeos.in>  Sun, 20 Dec 2026 19:10:00 +0530
+
 kubeos-cli (1.0.0-50) trixie; urgency=medium
 
   * kubeos-dashboard-install: prune the payload's share/plugins directory when
